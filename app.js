@@ -9,8 +9,8 @@ import * as upTree from './upload-tree.js?v=1';
 import * as share from './share.js?v=2';
 import * as sk from './stickers.js?v=1';
 import * as rp from './rich-paste.js?v=1';
-import { createWelcomeNoteDoc } from './notes-core.js?v=1';
-import { createNotesController } from './notes-ui.js?v=1';
+import { createWelcomeNoteDoc } from './notes-core.js?v=2';
+import { createNotesController } from './notes-ui.js?v=2';
 
 const TRASH = 'trash';
 const BOARD = 'board';

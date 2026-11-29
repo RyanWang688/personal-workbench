@@ -162,7 +162,7 @@ export function detectMarkdownShortcut(rawText = '') {
 }
 
 const WIKI_LINK_RE = /\[\[([^[\]\n]+?)\]\]/g;
-const INLINE_TAG_RE = /(?:^|[\s\u3000])#([\p{L}\p{N}_-]{1,24})/gu;
+const INLINE_TAG_RE = /(?:^|[\s\u3000])#([\p{L}_][\p{L}\p{N}_-]{0,23})/gu;
 
 export function extractWikiLinks(doc) {
   const seen = new Set();

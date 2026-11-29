@@ -1,4 +1,4 @@
-import * as nc from './notes-core.js?v=1';
+import * as nc from './notes-core.js?v=2';
 
 const PAGE_BATCH = 80;
 const BLOCK_BATCH = 120;
@@ -860,8 +860,10 @@ export function createNotesController(host) {
       const nd = graph.nodes.find((x) => x.id === id);
       if (!nd) { insp.hidden = true; return; }
       insp.hidden = false;
+      const shownTags = nd.tags.slice(0, 6);
+      const extraTags = nd.tags.length - shownTags.length;
       insp.innerHTML = `<div class="ng-insp-h"><span>${host.esc(nd.icon)}</span><b>${host.esc(nd.title)}</b></div>
-        <div class="ng-insp-m">关联度：${nd.degree} 条链接${nd.tags.length ? ` · #${nd.tags.map(host.esc).join(' #')}` : ''}</div>
+        <div class="ng-insp-m">关联度：${nd.degree} 条链接${shownTags.length ? ` · #${shownTags.map(host.esc).join(' #')}${extraTags > 0 ? ` +${extraTags}` : ''}` : ''}</div>
         <button type="button" class="btn primary ng-insp-open" data-open-id="${host.esc(nd.id)}">打开这篇笔记</button>`;
     }
     if (selected) showInspector(selected);
