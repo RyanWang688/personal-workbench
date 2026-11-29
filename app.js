@@ -1845,10 +1845,15 @@ function isPublicSiteUrl(url) {
     return true;
   } catch { return false; }
 }
-const workShotUrls = (url) => ({
-  primary: `https://image.thum.io/get/width/640/crop/800/noanimate/${url}`,
-  fallback: `https://s0.wp.com/mshots/v1/${encodeURIComponent(url)}?w=640&h=400`,
-});
+const WORK_SHOT_WAIT_MS = 3000;
+const workShotUrls = (url) => {
+  const enc = encodeURIComponent(url);
+  return [
+    `https://api.microlink.io/?url=${enc}&screenshot=true&waitForTimeout=${WORK_SHOT_WAIT_MS}&viewport.width=1280&viewport.height=800&embed=screenshot.url`,
+    `https://image.thum.io/get/width/640/crop/800/wait/${Math.round(WORK_SHOT_WAIT_MS / 1000)}/noanimate/${url}`,
+    `https://s0.wp.com/mshots/v1/${enc}?w=640&h=400`,
+  ];
+};
 function workCover(w) {
   const mode = w.cover || 'auto', url = safeUrl(w.url), pic = mode !== 'live' && mode !== 'mono' ? coverCard(w) : null;
   if (pic) {
@@ -1857,8 +1862,8 @@ function workCover(w) {
   }
   const mono = `<div class="work-mono"><b>${esc(abbr(w.title))}</b>${url ? `<span>${esc(hostOf(url))}</span>` : ''}</div>`;
   if (url && mode !== 'mono' && !EMBEDDED && isPublicSiteUrl(url)) {
-    const { primary, fallback } = workShotUrls(url);
-    return `<div class="work-shot">${mono}<img class="work-shot-img" src="${esc(primary)}" data-fallback="${esc(fallback)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" alt="" draggable="false"></div>`;
+    const [primary, ...fallbacks] = workShotUrls(url);
+    return `<div class="work-shot">${mono}<img class="work-shot-img" src="${esc(primary)}" data-fallbacks="${esc(JSON.stringify(fallbacks))}" loading="lazy" decoding="async" referrerpolicy="no-referrer" alt="" draggable="false"></div>`;
   }
   return mono;
 }
@@ -1984,8 +1989,16 @@ document.addEventListener('load', (e) => {
 document.addEventListener('error', (e) => {
   const img = e.target;
   if (!img?.matches?.('.work-shot-img')) return;
-  const fb = img.dataset.fallback;
-  if (fb) { delete img.dataset.fallback; img.src = fb; return; }
+  let fallbacks = [];
+  try { fallbacks = JSON.parse(img.dataset.fallbacks || '[]'); } catch {}
+  const next = Array.isArray(fallbacks) ? fallbacks.shift() : '';
+  if (next) {
+    if (fallbacks.length) img.dataset.fallbacks = JSON.stringify(fallbacks);
+    else delete img.dataset.fallbacks;
+    img.src = next;
+    return;
+  }
+  delete img.dataset.fallbacks;
   img.hidden = true;
 }, true);
 function previewSite(w) {
