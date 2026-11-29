@@ -13,8 +13,10 @@
     // 尽早应用主题，避免刷新时闪一下
     try { var t = JSON.parse(localStorage.getItem('wb:theme') || '"auto"'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
   </script>
-  <link rel="stylesheet" href="style.css?v=76">
-  <link rel="modulepreload" href="app.js?v=102">
+  <link rel="stylesheet" href="style.css?v=77">
+  <link rel="modulepreload" href="app.js?v=103">
+  <link rel="modulepreload" href="notes-core.js?v=1">
+  <link rel="modulepreload" href="notes-ui.js?v=1">
   <link rel="modulepreload" href="rich-paste.js?v=1">
   <link rel="modulepreload" href="db.js?v=8">
 </head>
@@ -65,6 +67,7 @@
   <nav class="viewbar" aria-label="页面">
     <div class="views" id="views" role="tablist"></div>
     <div class="status">
+      <button class="status-chip icon-chip float-note-chip" data-action="toggle-float-note" id="floatNoteChip" aria-label="悬浮笔记（Alt+N）" aria-pressed="false" data-tip="悬浮笔记（Alt+N）" title="悬浮笔记：在任意页面随时记笔记（快捷键 Alt+N）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11l3 3v13H5z"/><path d="M15 4v3h4"/><path d="M8.5 11h7M8.5 15h4.5"/></svg></button>
       <button class="assoc-chip icon-chip" data-action="assoc-panel" id="assocChip" aria-label="智能关联" title="智能关联"></button>
       <button class="status-chip icon-chip" data-action="storage-info" id="storageChip" aria-label="存储状态" title="正在检查存储…"></button>
       <button class="status-chip icon-chip" data-action="backup" id="backupChip" aria-label="备份状态" title="尚未备份"></button>
@@ -151,6 +154,8 @@
 
     <section class="archive-view works-view" id="worksView" aria-label="作品" hidden></section>
 
+    <section class="notes-view" id="notesView" aria-label="笔记" hidden></section>
+
     <section class="archive-view store-view" id="storeView" aria-label="云仓库" hidden></section>
 
     <aside class="drafts" id="drafts" aria-label="功能区">
@@ -180,6 +185,7 @@
     </aside>
   </main>
 
+  <div class="float-note" id="floatNote" role="dialog" aria-label="悬浮笔记" hidden></div>
   <div class="drop-overlay" id="dropOverlay" aria-hidden="true"><div>松开鼠标，文件将添加到这里</div></div>
   <div class="menu" id="menu" role="menu" hidden></div>
   <div class="toasts" id="toasts" aria-live="polite"></div>
@@ -191,6 +197,6 @@
   <input type="file" id="dirInput" webkitdirectory directory multiple hidden>
   <input type="file" id="restoreInput" accept=".wbk" hidden>
   <noscript>此工作台需要启用 JavaScript。</noscript>
-  <script type="module" src="app.js?v=102"></script>
+  <script type="module" src="app.js?v=103"></script>
 </body>
 </html>

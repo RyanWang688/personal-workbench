@@ -9,12 +9,15 @@ import * as upTree from './upload-tree.js?v=1';
 import * as share from './share.js?v=2';
 import * as sk from './stickers.js?v=1';
 import * as rp from './rich-paste.js?v=1';
+import { createWelcomeNoteDoc } from './notes-core.js?v=1';
+import { createNotesController } from './notes-ui.js?v=1';
 
 const TRASH = 'trash';
 const BOARD = 'board';
 const ARCHIVE = 'archive';      // 「已完成项目」页面
 const PICK = 'archive-pick';    // 拖到「已完成项目」标签上 → 选择文件夹
 const WORKS = 'works';          // 「作品」页面
+const NOTES = 'notes';          // 「笔记」工作区 & 知识网络
 const CANVASES = 'canvases';    // 「画布」工作区列表
 const CANVAS_PICK = 'canvas-pick';
 const STORE = 'store';          // 「云仓库」页面：本机长期保存的文件（区域 kind = 'shelf'）
@@ -205,7 +208,7 @@ async function load() {
   ensureIndexes();
   for (const [key, url] of state.urls) if (!cardById.has(key.replace(/^thumb:/, ''))) { URL.revokeObjectURL(url); state.urls.delete(key); }
   for (const id of [...pdfDocs.keys()]) if (!cardById.has(id)) cleanupCanvasPdf(id);
-  if (state.view !== BOARD && state.view !== ARCHIVE && state.view !== WORKS && state.view !== CANVASES && state.view !== STORE && !isCanvas(state.view)) state.view = BOARD;
+  if (state.view !== BOARD && state.view !== ARCHIVE && state.view !== WORKS && state.view !== NOTES && state.view !== CANVASES && state.view !== STORE && !isCanvas(state.view)) state.view = BOARD;
   if (state.folder && !area(state.folder)) state.folder = null;
   if (state.shelf && area(state.shelf)?.kind !== 'shelf') state.shelf = null;
   if (state.work && area(state.work)?.kind !== 'work') state.work = null;
@@ -244,6 +247,10 @@ async function ensureDefaults() {
   }
   if (!canvases().length) add.push({ id: uid(), kind: 'canvas', title: '画布', order: 0 });
   if (!areasOf('shelf').length) add.push({ id: 'store-main', kind: 'shelf', title: '长期保存', order: 0 });
+  if (!areasOf('note-doc').length && !ls.get('notesWelcomeSeeded', false)) {
+    add.push(createWelcomeNoteDoc(uid()));
+    ls.set('notesWelcomeSeeded', true);
+  }
   if (!add.length) return;
   await db.putMany('columns', add);
   state.areas.push(...add);
@@ -496,27 +503,59 @@ function appendMoreCards(areaId, btnEl) {
 
 // ---------- 渲染 ----------
 const DOTS = `<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>`;
+const NOTE_DOC_SVG = `<svg viewBox="0 0 24 24"><path d="M5 4h10l4 4v12H5z"/><path d="M15 4v4h4"/><path d="M8.5 12h7M8.5 16h5"/></svg>`;
+const noteDocs = () => areasOf('note-doc');
+const notesUI = createNotesController({
+  getDocs: noteDocs,
+  saveDoc: async (doc) => {
+    const existed = state.areas.some((a) => a.id === doc.id);
+    if (!existed) {
+      state.areas.push(doc);
+      invalidateIndexes();
+    }
+    await db.put('columns', doc);
+    await db.setMeta('lastChange', Date.now());
+    const badge = $('.notes-tab b');
+    if (badge) badge.textContent = String(noteDocs().length);
+  },
+  deleteDoc: async (id) => {
+    state.areas = state.areas.filter((a) => a.id !== id);
+    invalidateIndexes();
+    await db.del('columns', id);
+    await db.setMeta('lastChange', Date.now());
+    const badge = $('.notes-tab b');
+    if (badge) badge.textContent = String(noteDocs().length);
+  },
+  getActiveView: () => state.view,
+  switchToNotes: () => { setView(NOTES); render(); },
+  toast: (...args) => toast(...args),
+  uid,
+  esc,
+  ls,
+});
 function render() {
   ensureIndexes();
   const before = snapshot();
   buildGroups();
   renderViews();
-  const onBoard = state.view === BOARD, onArchive = state.view === ARCHIVE, onWorks = state.view === WORKS, onStore = state.view === STORE;
+  const onBoard = state.view === BOARD, onArchive = state.view === ARCHIVE, onWorks = state.view === WORKS, onNotes = state.view === NOTES, onStore = state.view === STORE;
   $('#board').hidden = !onBoard;
   $('#archiveView').hidden = !onArchive;
   $('#worksView').hidden = !onWorks;
+  $('#notesView').hidden = !onNotes;
   $('#storeView').hidden = !onStore;
   $('#canvasDirectory').hidden = state.view !== CANVASES;
   $('#canvasWorkspace').hidden = !isCanvas(state.view);
   if (pendingViewEnter) {
     pendingViewEnter = false;
-    const viewEl = onBoard ? $('#board') : onArchive ? $('#archiveView') : onWorks ? $('#worksView') : onStore ? $('#storeView')
+    const viewEl = onBoard ? $('#board') : onArchive ? $('#archiveView') : onWorks ? $('#worksView') : onNotes ? $('#notesView') : onStore ? $('#storeView')
       : state.view === CANVASES ? $('#canvasDirectory') : $('#canvasWorkspace');
     playViewEnter(viewEl);
   }
   if (onBoard) renderBoard();
   else if (onArchive) renderArchive();
   else if (onWorks) renderWorks();
+  else if (onNotes) notesUI.renderView($('#notesView'));
   else if (onStore) renderStore();
   else if (state.view === CANVASES) renderCanvasDirectory();
   else if (isCanvas(state.view)) {
@@ -765,6 +804,8 @@ function renderViews() {
       ${STORE_SVG}云仓库<b>${shelves().reduce((n, s) => n + cardsIn(s.id, false).length, 0) + storedFolders().reduce((n, f) => n + deepCards(f.id).length, 0)}</b></button>
     <button role="tab" class="view-tab works-tab" data-view="${WORKS}" aria-selected="${state.view === WORKS}" title="个人作品：网站、设计、项目，含更新日志和在线预览">
       ${WORK_SVG}作品<b>${works().length}</b></button>
+    <button role="tab" class="view-tab notes-tab" data-view="${NOTES}" aria-selected="${state.view === NOTES}" title="笔记与知识网络：结构化文档、双向链接与悬浮记录（Alt+N 打开悬浮窗）">
+      ${NOTE_DOC_SVG}笔记<b>${noteDocs().length}</b></button>
     <span class="view-sep" aria-hidden="true"></span>
     <button role="tab" class="view-tab canvas-tab" data-view="${CANVASES}" data-drop="${CANVAS_PICK}" aria-selected="${state.view === CANVASES || isCanvas(state.view)}" aria-controls="${isCanvas(state.view) ? 'canvasWorkspace' : 'canvasDirectory'}" title="查看全部画布工作区">
       ${CANVAS_SVG}画布<b>${canvases().length}</b>${unreadCm ? `<span class="tab-unread-badge" title="${unreadCm} 条未读备注">${unreadCm}</span>` : ''}</button>`;
@@ -8661,6 +8702,7 @@ document.addEventListener('click', async (e) => {
     case 'canvas-max': return toggleCanvasMax();
     case 'collab-panel': return toggleCollabPopover();
     case 'comments-panel': return toggleCommentsPopover();
+    case 'toggle-float-note': return notesUI.toggleFloat();
     case 'toggle-drafts': {
       const open = document.body.classList.toggle('drafts-open');
       $('.drafts-toggle').setAttribute('aria-expanded', String(open));
@@ -8729,6 +8771,7 @@ document.addEventListener('keydown', (e) => {
     if (fid && cardsIn(fid, false).length) { e.preventDefault(); return openBatchRename(cardsIn(fid, false), area(fid)?.title); }
   }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#search').focus(); }
+  if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.code === 'KeyN' || e.key.toLowerCase() === 'n')) { e.preventDefault(); notesUI.toggleFloat(); }
   if ((e.ctrlKey || e.metaKey) && (e.key === '\\' || e.code === 'Backslash') && matchMedia('(min-width: 1001px)').matches) { e.preventDefault(); setDraftsCollapsed(!draftsCollapsed()); }
 });
 // ---------- 白天 / 黑夜模式 ----------
