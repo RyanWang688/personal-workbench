@@ -9,8 +9,8 @@ import * as upTree from './upload-tree.js?v=1';
 import * as share from './share.js?v=2';
 import * as sk from './stickers.js?v=1';
 import * as rp from './rich-paste.js?v=1';
-import { createWelcomeNoteDoc } from './notes-core.js?v=2';
-import { createNotesController } from './notes-ui.js?v=2';
+import { createWelcomeNoteDoc, parseQuickNoteHash } from './notes-core.js?v=3';
+import { createNotesController } from './notes-ui.js?v=3';
 
 const TRASH = 'trash';
 const BOARD = 'board';
@@ -11256,6 +11256,21 @@ async function openBatchRename(cards, contextTitle = '') {
   });
 }
 
+async function handleQuickNoteHash() {
+  const payload = parseQuickNoteHash(location.hash);
+  if (!payload) return false;
+  history.replaceState(null, '', location.pathname + location.search);
+  setView(NOTES);
+  const doc = await notesUI.createQuickNoteFromPayload(payload);
+  render();
+  if (doc && payload.mode === 'create') toast(`已保存快捷笔记「${doc.title}」`);
+  return true;
+}
+if (new URLSearchParams(location.search).get('mode') === 'quicknote') {
+  document.body.classList.add('quicknote-app');
+}
+window.addEventListener('hashchange', () => { handleQuickNoteHash(); });
+
 // ---------- 启动 ----------
 (async function init() {
   initShareFromUrl(); // 别人发来的分享链接：先显示下载页（不依赖本地数据库）
@@ -11264,6 +11279,7 @@ async function openBatchRename(cards, contextTitle = '') {
     await load();
     await ensureDefaults();
     render();
+    await handleQuickNoteHash();
     const viewsEl = $('#views');
     if (viewsEl && typeof ResizeObserver === 'function') new ResizeObserver(() => syncViewPill()).observe(viewsEl);
     refreshStatus();

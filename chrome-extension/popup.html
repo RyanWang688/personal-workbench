@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>方寸 · 快捷笔记</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="qn-wrap">
+    <header class="qn-head">
+      <div class="qn-brand">
+        <img src="icons/icon48.png" alt="方寸">
+        <div>
+          <h1>方寸 · 快捷笔记</h1>
+          <span>随手记录 · 实时并入知识网络</span>
+        </div>
+      </div>
+      <div class="qn-hacts">
+        <button type="button" class="qn-icon-btn" id="openBoardBtn" title="打开完整笔记工作台">工作台 ↗</button>
+        <button type="button" class="qn-icon-btn" id="cfgBtn" title="工作台地址设置" aria-expanded="false">⚙</button>
+      </div>
+    </header>
+
+    <div class="qn-cfg" id="cfgPanel" hidden>
+      <label>
+        <span>工作台地址</span>
+        <input type="url" id="baseUrlInp" placeholder="https://ryanwang688.github.io/personal-workbench/">
+      </label>
+      <button type="button" class="qn-btn primary sm" id="saveCfgBtn">保存</button>
+    </div>
+
+    <main class="qn-form">
+      <input type="text" class="qn-title" id="noteTitle" placeholder="标题（可留空，自动命名）" autocomplete="off">
+
+      <div class="qn-pills" role="toolbar" aria-label="快速插入">
+        <button type="button" class="qn-pill" data-ins="- [ ] ">☑ 待办</button>
+        <button type="button" class="qn-pill" data-ins="## ">H2 小节</button>
+        <button type="button" class="qn-pill" data-ins="> ">❝ 引用</button>
+        <button type="button" class="qn-pill" data-ins="&#10;```js&#10;&#10;```&#10;">&lt;/&gt; 代码</button>
+        <button type="button" class="qn-pill accent" id="clipPageBtn" title="附带当前网页标题和链接">🔗 剪藏当前页</button>
+      </div>
+
+      <textarea class="qn-body" id="noteBody" placeholder="写点想法、待办或 Markdown 内容…&#10;支持 # 标题、[] 待办、[[双向链接]]&#10;Ctrl + Enter 立即保存"></textarea>
+
+      <div class="qn-meta-row">
+        <input type="text" class="qn-tags" id="noteTags" placeholder="#标签（空格或逗号分隔）">
+        <span class="qn-clip-badge" id="clipBadge" hidden></span>
+      </div>
+    </main>
+
+    <footer class="qn-foot">
+      <span class="qn-status" id="statusMsg">草稿自动保存</span>
+      <div class="qn-submit-grp">
+        <button type="button" class="qn-btn ghost" id="clearBtn">清空</button>
+        <button type="button" class="qn-btn primary" id="saveNoteBtn">保存到方寸 ↵</button>
+      </div>
+    </footer>
+
+    <section class="qn-recent" id="recentBox" hidden>
+      <div class="qn-recent-head">最近速记</div>
+      <ul id="recentList"></ul>
+    </section>
+  </div>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

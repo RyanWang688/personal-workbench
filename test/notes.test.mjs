@@ -17,6 +17,8 @@ import {
   docToMarkdown,
   markdownToBlocks,
   computeDocStats,
+  encodeQuickNotePayload,
+  parseQuickNoteHash,
 } from '../notes-core.js';
 
 test('createNoteDoc & sanitizeInlineHtml enforce structure and prevent XSS', () => {
@@ -165,4 +167,25 @@ test('stress benchmark: 2,000 notes + 10,000 wiki-links graph, search, and 2,000
   assert.equal(stats.blocks, 2000);
   assert.ok(md.length > 20000);
   assert.equal(megaMs < 120, true, `Expected 2,000-block stats + md + links < 120ms, took ${megaMs.toFixed(1)}ms`);
+});
+
+test('encodeQuickNotePayload & parseQuickNoteHash handle Unicode payloads, #qn=new, and invalid hashes', () => {
+  assert.deepEqual(parseQuickNoteHash('#qn=new'), { mode: 'new' });
+  assert.equal(parseQuickNoteHash('#v=123&room=abc'), null);
+  assert.equal(parseQuickNoteHash('#qn=%%%invalid%%%'), null);
+
+  const encoded = encodeQuickNotePayload({
+    title: 'Chrome 灵感摘录 ✨',
+    body: '- [ ] 阅读体验优化\n> 摘自技术文章',
+    tags: ['#设计', 'UIUX'],
+    sourceUrl: 'https://example.com/article?id=1',
+    sourceTitle: 'Design Systems',
+  });
+  const decoded = parseQuickNoteHash(`#qn=${encoded}`);
+  assert.equal(decoded.mode, 'create');
+  assert.equal(decoded.title, 'Chrome 灵感摘录 ✨');
+  assert.equal(decoded.body, '- [ ] 阅读体验优化\n> 摘自技术文章');
+  assert.deepEqual(decoded.tags, ['设计', 'UIUX']);
+  assert.equal(decoded.sourceUrl, 'https://example.com/article?id=1');
+  assert.equal(decoded.sourceTitle, 'Design Systems');
 });

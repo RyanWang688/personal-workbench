@@ -1,4 +1,4 @@
-import * as nc from './notes-core.js?v=2';
+import * as nc from './notes-core.js?v=3';
 
 const PAGE_BATCH = 80;
 const BLOCK_BATCH = 120;
@@ -11,6 +11,9 @@ export function createNotesController(host) {
   let sidebarLimit = PAGE_BATCH;
   let blocksLimit = BLOCK_BATCH;
   let showOutline = host.ls.get('notesOutline', true) !== false;
+  let zenMode = host.ls.get('notesZen', false) === true;
+  let wideDoc = host.ls.get('notesWide', false) === true;
+  let fontSizeScale = host.ls.get('notesFont', 'md'); // 'sm' | 'md' | 'lg'
   const collapsed = new Set(host.ls.get('notesCollapsed', []));
 
   let cachedDocsRef = null;
@@ -72,6 +75,13 @@ export function createNotesController(host) {
     return d;
   }
 
+  function setSaveStatus(saving) {
+    const el = document.getElementById('neSaveStatus');
+    if (!el) return;
+    el.textContent = saving ? '保存中…' : '已保存 ✓';
+    el.classList.toggle('saving', !!saving);
+  }
+
   async function persistDoc(doc, { immediate = false, structural = false } = {}) {
     if (!doc) return;
     doc.updatedAt = Date.now();
@@ -80,14 +90,19 @@ export function createNotesController(host) {
       clearTimeout(saveTimer);
       pendingDoc = null;
       await host.saveDoc(doc, { structural });
+      setSaveStatus(false);
       return;
     }
+    setSaveStatus(true);
     pendingDoc = doc;
     clearTimeout(saveTimer);
     saveTimer = setTimeout(async () => {
       const target = pendingDoc;
       pendingDoc = null;
-      if (target) await host.saveDoc(target, { structural: false });
+      if (target) {
+        await host.saveDoc(target, { structural: false });
+        setSaveStatus(false);
+      }
     }, 260);
   }
 
@@ -943,6 +958,8 @@ export function createNotesController(host) {
     const graph = getGraph();
     const allTags = [...graph.tagMap.keys()].sort((a, b) => a.localeCompare(b, 'zh-CN')).slice(0, 30);
 
+    container.classList.toggle('zen-mode', zenMode);
+    container.dataset.font = fontSizeScale;
     container.innerHTML = `
       <aside class="notes-side" aria-label="笔记目录">
         <div class="ns-top">
@@ -989,6 +1006,11 @@ export function createNotesController(host) {
             <span class="ne-crumb cur">${host.esc(doc.icon || '📝')} ${host.esc(doc.title)}</span>
           </div>
           <div class="ne-top-acts">
+            <span class="ne-save-status" id="neSaveStatus">已保存 ✓</span>
+            ${document.body.classList.contains('quicknote-app') ? `<button type="button" class="btn primary-soft" id="neExpandAppBtn" title="显示完整方寸工作台">展开完整工作台</button>` : ''}
+            <button type="button" class="icon-btn" id="neFontBtn" title="切换阅读字号：小 / 舒适 / 大">A</button>
+            <button type="button" class="icon-btn${wideDoc ? ' on' : ''}" id="neWidthBtn" title="切换页宽：标准阅读 / 宽屏视图">⇔</button>
+            <button type="button" class="icon-btn${zenMode ? ' on' : ''}" id="neZenBtn" title="专注阅读模式：隐藏两侧栏">⛶</button>
             <button type="button" class="btn" id="neFloatOpenBtn" title="在悬浮窗中打开 (Alt+N)">悬浮窗</button>
             <button type="button" class="btn" id="neExportMdBtn" title="导出 Markdown">导出 MD</button>
             <button type="button" class="icon-btn${showOutline ? ' on' : ''}" id="neOutlineBtn" title="切换大纲与反向链接">☰</button>
@@ -1006,7 +1028,7 @@ export function createNotesController(host) {
           <button type="button" class="ne-fbtn wide" data-in-link title="插入双向链接 [[...]]">[[ 双链</button>
         </div>
         <div class="ne-scroll" id="neScroll">
-          <article class="ne-doc">
+          <article class="ne-doc${wideDoc ? ' wide' : ''}">
             <div class="ne-doc-head">
               <button type="button" class="ne-icon-pick" id="neIconPick" title="更换图标">${host.esc(doc.icon || '📝')}</button>
               <input type="text" class="ne-title-input" id="neTitleInput" value="${host.esc(doc.title)}" placeholder="无标题笔记">
@@ -1142,6 +1164,36 @@ export function createNotesController(host) {
         host.ls.set('notesOutline', showOutline);
         renderOutlineAndLinks(container, doc);
         container.querySelector('#neOutlineBtn')?.classList.toggle('on', showOutline);
+      });
+      mainEl.querySelector('#neZenBtn')?.addEventListener('click', () => {
+        zenMode = !zenMode;
+        host.ls.set('notesZen', zenMode);
+        container.classList.toggle('zen-mode', zenMode);
+        mainEl.querySelector('#neZenBtn')?.classList.toggle('on', zenMode);
+      });
+      mainEl.querySelector('#neWidthBtn')?.addEventListener('click', () => {
+        wideDoc = !wideDoc;
+        host.ls.set('notesWide', wideDoc);
+        mainEl.querySelector('.ne-doc')?.classList.toggle('wide', wideDoc);
+        mainEl.querySelector('#neWidthBtn')?.classList.toggle('on', wideDoc);
+      });
+      mainEl.querySelector('#neFontBtn')?.addEventListener('click', () => {
+        const order = ['sm', 'md', 'lg'];
+        const names = { sm: '紧凑字号', md: '舒适字号', lg: '大号阅读' };
+        fontSizeScale = order[(order.indexOf(fontSizeScale) + 1) % order.length];
+        host.ls.set('notesFont', fontSizeScale);
+        container.dataset.font = fontSizeScale;
+        host.toast(`已切换为「${names[fontSizeScale]}」`);
+      });
+      mainEl.querySelector('#neExpandAppBtn')?.addEventListener('click', () => {
+        document.body.classList.remove('quicknote-app');
+        refreshMainIfOpen();
+      });
+      blocksEl.addEventListener('focusin', (e) => {
+        const bid = e.target.closest?.('.ne-block[data-bid]')?.dataset.bid;
+        const b = doc.blocks.find((x) => x.id === bid);
+        const sel = mainEl.querySelector('#neBlkSelect');
+        if (b && sel) sel.value = b.t;
       });
     }
 
@@ -1450,10 +1502,42 @@ export function createNotesController(host) {
     }
   }
 
+  async function createQuickNoteFromPayload(payload) {
+    if (!payload) return null;
+    if (payload.mode === 'new') {
+      const doc = await createNewNote({ title: '快速笔记', icon: '⚡' });
+      requestAnimationFrame(() => document.querySelector('#neTitleInput')?.focus());
+      return doc;
+    }
+    const blocks = payload.body?.trim() ? nc.markdownToBlocks(payload.body) : [nc.createBlock('p', '')];
+    if (payload.sourceUrl) {
+      const label = payload.sourceTitle ? `来源：${payload.sourceTitle} (${payload.sourceUrl})` : `来源：${payload.sourceUrl}`;
+      blocks.push(nc.createBlock('callout', label, { icon: '🔗' }));
+    }
+    const doc = nc.createNoteDoc({
+      id: host.uid(),
+      title: payload.title || payload.sourceTitle || '快捷摘录笔记',
+      icon: payload.sourceUrl ? '🔗' : '⚡',
+      tags: payload.tags || [],
+      blocks,
+    });
+    await host.saveDoc(doc, { structural: true });
+    invalidateGraph();
+    activeId = doc.id;
+    blocksLimit = BLOCK_BATCH;
+    viewMode = 'editor';
+    host.ls.set('activeNote', activeId);
+    refreshMainIfOpen();
+    if (floatState.open) renderFloat();
+    return doc;
+  }
+
   return {
     renderView,
     openFloat,
     toggleFloat,
+    createNewNote,
+    createQuickNoteFromPayload,
     invalidateGraph,
     isFloatOpen: () => floatState.open,
   };

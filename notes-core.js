@@ -583,3 +583,51 @@ export function markdownToBlocks(md = '') {
   }
   return blocks.length ? blocks : [createBlock('p', '')];
 }
+
+function bytesToBase64Url(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function base64UrlToBytes(b64u) {
+  const b64 = b64u.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((b64u.length + 3) % 4);
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+export function encodeQuickNotePayload({ title = '', body = '', tags = [], sourceUrl = '', sourceTitle = '' } = {}) {
+  const clean = {
+    title: String(title || '').trim(),
+    body: String(body || '').replace(/\r\n?/g, '\n'),
+    tags: Array.isArray(tags) ? tags.map((t) => String(t).replace(/^#+/, '').trim()).filter(Boolean) : [],
+    sourceUrl: String(sourceUrl || '').trim(),
+    sourceTitle: String(sourceTitle || '').trim(),
+  };
+  return bytesToBase64Url(new TextEncoder().encode(JSON.stringify(clean)));
+}
+
+export function parseQuickNoteHash(hash = '') {
+  const raw = String(hash || '').replace(/^#/, '');
+  const m = /(?:^|&)qn=([^&]+)/.exec(raw);
+  if (!m) return null;
+  try {
+    const val = decodeURIComponent(m[1]);
+    if (val === 'new') return { mode: 'new' };
+    const json = new TextDecoder().decode(base64UrlToBytes(val));
+    const parsed = JSON.parse(json);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      mode: 'create',
+      title: String(parsed.title || '').trim(),
+      body: String(parsed.body || '').replace(/\r\n?/g, '\n'),
+      tags: Array.isArray(parsed.tags) ? parsed.tags.map((t) => String(t).replace(/^#+/, '').trim()).filter(Boolean) : [],
+      sourceUrl: String(parsed.sourceUrl || '').trim(),
+      sourceTitle: String(parsed.sourceTitle || '').trim(),
+    };
+  } catch {
+    return null;
+  }
+}
