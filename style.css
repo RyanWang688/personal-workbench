@@ -2641,3 +2641,69 @@ body.share-open { overflow: hidden; }
 .sv-list .sf-dl { height: 28px; padding: 0 10px; font-size: 12px; min-width: 64px; justify-content: center; }
 .sv-list li.done .sf-dl { color: var(--ok); }
 @media (max-width: 560px) { .sf-size { display: none; } .sv-card { padding: 14px; } }
+
+/* ---------- 画布智能粘贴组件（表格 / 待办 / 代码 / 提示框 / 排版块） ---------- */
+.fmt-bar .fb-btn { height: 28px; padding: 0 9px; border-radius: 7px; border: 0; background: transparent; color: var(--text-2); font: 500 12.5px/1 inherit; cursor: pointer; white-space: nowrap; transition: background .15s, color .15s; }
+.fmt-bar .fb-btn:hover { background: var(--surface-2); color: var(--text); }
+.shape.st-widget { padding: 0; display: block; text-align: left; cursor: grab; user-select: text; }
+.shape.st-widget .wg-card { width: 100%; min-height: 100%; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); color: var(--text); overflow: hidden; box-sizing: border-box; }
+.shape.st-widget.picked .wg-card { border-color: var(--accent); }
+/* 表格 */
+.wg-table { padding: 0; overflow-x: auto; }
+.wg-table table { width: 100%; border-collapse: collapse; font-size: 13.5px; line-height: 1.5; }
+.wg-table th, .wg-table td { padding: 8px 12px; border-bottom: 1px solid var(--border); border-right: 1px solid var(--border); vertical-align: top; word-break: break-word; min-width: 64px; }
+.wg-table th:last-child, .wg-table td:last-child { border-right: 0; }
+.wg-table tbody tr:last-child td { border-bottom: 0; }
+.wg-table thead th { background: var(--surface-2); font-weight: 600; color: var(--text); }
+.wg-table tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--surface-2) 45%, transparent); }
+.wg-table [data-cell][contenteditable="true"], .wg-table [data-cell][contenteditable="plaintext-only"] { outline: 2px solid var(--accent); outline-offset: -2px; background: color-mix(in srgb, var(--accent) 8%, var(--surface)); cursor: text; }
+/* 待办清单 */
+.wg-todo { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+.wg-todo-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.wg-todo-title { font-size: 14px; font-weight: 600; color: var(--text); }
+.wg-todo-count { font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 99px; background: var(--surface-2); color: var(--text-2); font-variant-numeric: tabular-nums; }
+.wg-todo-prog { height: 3px; border-radius: 99px; background: var(--surface-2); overflow: hidden; }
+.wg-todo-prog i { display: block; height: 100%; border-radius: 99px; background: var(--ok, #2f9e55); transition: width .24s cubic-bezier(.22, 1, .36, 1); }
+.todo-list { list-style: none; margin: 2px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.todo-item { display: flex; align-items: flex-start; gap: 8px; padding: 3px 4px; border-radius: 7px; font-size: 13.5px; line-height: 1.5; transition: background .15s; }
+.todo-item:hover { background: var(--surface-2); }
+.todo-chk { width: 18px; height: 18px; margin-top: 2px; flex: none; padding: 0; border-radius: 5px; border: 1.5px solid var(--border-2, var(--text-3)); background: transparent; display: grid; place-items: center; cursor: pointer; color: #fff; transition: transform .18s cubic-bezier(.2,1.4,.3,1), background .16s, border-color .16s; }
+.todo-chk:hover { border-color: var(--accent); transform: scale(1.06); }
+.todo-chk svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; opacity: 0; transform: scale(.6); transition: opacity .15s, transform .18s; }
+.todo-chk.done { background: var(--ok, #2f9e55); border-color: var(--ok, #2f9e55); }
+.todo-chk.done svg { opacity: 1; transform: scale(1); }
+.todo-tx { flex: 1; min-width: 0; word-break: break-word; color: var(--text); }
+.todo-item.done .todo-tx { text-decoration: line-through; color: var(--text-3); }
+.todo-tx[contenteditable="true"], .todo-tx[contenteditable="plaintext-only"] { outline: 1.5px solid var(--accent); border-radius: 4px; padding: 0 4px; cursor: text; text-decoration: none; color: var(--text); }
+.todo-del { opacity: 0; width: 20px; height: 20px; border: 0; border-radius: 5px; background: transparent; color: var(--text-3); cursor: pointer; font-size: 14px; line-height: 1; flex: none; transition: opacity .15s, color .15s, background .15s; }
+.todo-item:hover .todo-del { opacity: 1; }
+.todo-del:hover { color: var(--danger); background: var(--surface-3, var(--surface-2)); }
+.todo-add { align-self: flex-start; border: 0; background: transparent; color: var(--text-3); font: 500 12.5px/1 inherit; padding: 5px 6px; border-radius: 6px; cursor: pointer; transition: color .15s, background .15s; }
+.todo-add:hover { color: var(--accent); background: var(--surface-2); }
+/* 代码块 */
+.wg-code { display: flex; flex-direction: column; }
+.wg-code-head { display: flex; align-items: center; justify-content: space-between; padding: 7px 12px; background: var(--surface-2); border-bottom: 1px solid var(--border); font-size: 12px; }
+.wg-lang { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--text-2); text-transform: lowercase; }
+.wg-copy { border: 1px solid var(--border); background: var(--surface); color: var(--text-2); font: 500 11.5px/1 inherit; padding: 4px 8px; border-radius: 6px; cursor: pointer; transition: border-color .15s, color .15s; }
+.wg-copy:hover { border-color: var(--accent); color: var(--accent); }
+.wg-code pre { margin: 0; padding: 12px 14px; overflow-x: auto; font: 13px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--text); white-space: pre; }
+/* 提示框 / 引用 */
+.wg-callout { padding: 12px 14px 12px 16px; border-left: 4px solid var(--co-c, var(--accent)); background: color-mix(in srgb, var(--co-c, var(--accent)) 7%, var(--surface)) !important; display: flex; flex-direction: column; gap: 6px; }
+.wg-co-tip { --co-c: #2f9e55; }
+.wg-co-note, .wg-co-important { --co-c: #3b82f6; }
+.wg-co-warning { --co-c: #d97706; }
+.wg-co-caution { --co-c: #e11d48; }
+.wg-co-quote { --co-c: var(--text-3); }
+.wg-co-head { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--text); }
+.wg-co-body { font-size: 13.5px; line-height: 1.6; color: var(--text-2); white-space: pre-wrap; word-break: break-word; }
+/* 排版笔记块 */
+.wg-rich { padding: 14px 16px; font-size: 14px; line-height: 1.6; color: var(--text); }
+.wg-rich > :first-child { margin-top: 0; }
+.wg-rich > :last-child { margin-bottom: 0; }
+.wg-rich h1, .wg-rich h2, .wg-rich h3, .wg-rich h4 { margin: 10px 0 6px; font-weight: 600; line-height: 1.35; color: var(--text); }
+.wg-rich h1 { font-size: 18px; } .wg-rich h2 { font-size: 16px; } .wg-rich h3, .wg-rich h4 { font-size: 14.5px; }
+.wg-rich p { margin: 6px 0; }
+.wg-rich ul, .wg-rich ol { margin: 6px 0; padding-left: 20px; }
+.wg-rich li { margin: 3px 0; }
+.wg-rich code { padding: 1px 5px; border-radius: 4px; background: var(--surface-2); font: 0.9em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--accent); }
+.wg-rich hr { border: 0; border-top: 1px solid var(--border); margin: 10px 0; }

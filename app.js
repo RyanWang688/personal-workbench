@@ -8,6 +8,7 @@ import * as assoc from './assoc.js?v=1';
 import * as upTree from './upload-tree.js?v=1';
 import * as share from './share.js?v=2';
 import * as sk from './stickers.js?v=1';
+import * as rp from './rich-paste.js?v=1';
 
 const TRASH = 'trash';
 const BOARD = 'board';
@@ -3562,7 +3563,33 @@ vp.addEventListener('dblclick', async (e) => {
     return preview(hitCard.dataset.id);
   }
   if (hit.closest('.card, .fmt-bar, .canvas-palette, .canvas-tools, .canvas-workspace-head') || e.target.closest('.card, .fmt-bar')) return;
+  // Double click / inline interactive widget controls inside #world
   const sh = hit.closest('.shape') || e.target.closest('.shape');
+  if (sh && sh.classList.contains('st-widget')) {
+    const s = shapeById(sh.dataset.sid);
+    if (!s) return;
+    if (s.t === 'table') {
+      const cell = hit.closest('[data-cell]') || e.target.closest('[data-cell]');
+      if (cell) return startWidgetInlineEdit(s.id, `[data-cell="${CSS.escape(cell.dataset.cell)}"]`, (val) => {
+        const [rk, ck] = cell.dataset.cell.split(':');
+        const ci = Number(ck);
+        if (rk === 'h') s.data.headers[ci] = val;
+        else { const ri = Number(rk); if (s.data.rows?.[ri]) s.data.rows[ri][ci] = val; }
+      });
+    }
+    if (s.t === 'todo') {
+      const tx = hit.closest('.todo-tx[data-todo-idx]') || e.target.closest('.todo-tx[data-todo-idx]');
+      if (tx) return startWidgetInlineEdit(s.id, `.todo-tx[data-todo-idx="${tx.dataset.todoIdx}"]`, (val) => {
+        const idx = Number(tx.dataset.todoIdx);
+        const items = s.data?.items || [];
+        if (!items[idx]) return;
+        const clean = val.trim();
+        if (clean) items[idx].text = clean;
+        else items.splice(idx, 1);
+      });
+    }
+    return editWidgetModal(s.id);
+  }
   // 画框：只有双击标题才改名；双击框内空白处不做任何事
   const inFrameBody = sh?.classList.contains('st-frame') && !hit.closest('.sh-tx');
   if (sh && !inFrameBody) return editingShape === sh.dataset.sid ? undefined : startEdit(sh.dataset.sid);
@@ -3579,18 +3606,27 @@ const SH_COLORS = [
   { n: '灰', bg: '#e7e7ea', bd: '#97999f' }, { n: '白', bg: '#ffffff', bd: '#c2c3c9' },
 ];
 const LINK_COLORS = [null, '#f2643b', '#d6455d', '#3b82f6', '#2f9e55', '#8b5cf6'];
-const SHAPE_NAMES = { sticky: '便签', rect: '矩形', round: '圆角矩形', ellipse: '圆形', diamond: '菱形', text: '文字', frame: '画框', sticker: '贴纸' };
+const SHAPE_NAMES = {
+  sticky: '便签', rect: '矩形', round: '圆角矩形', ellipse: '圆形', diamond: '菱形', text: '文字', frame: '画框', sticker: '贴纸',
+  table: '表格', todo: '待办清单', code: '代码块', callout: '提示框', rich: '排版笔记',
+};
 const SH_DEF = {
   sticky: { w: 200, h: 200, fill: 0, fs: 18, al: 'center' }, rect: { w: 200, h: 120, fill: 4, fs: 16, al: 'center' },
   round: { w: 200, h: 120, fill: 5, fs: 16, al: 'center' }, ellipse: { w: 160, h: 160, fill: 2, fs: 16, al: 'center' },
   diamond: { w: 180, h: 140, fill: 3, fs: 16, al: 'center' }, text: { w: 240, h: 44, fill: 'none', fs: 20, al: 'left' },
   // 画框：纯背景的分组框，永远在最底层（箭头画在它上面），拖动时带着框里的东西一起走
   frame: { w: 640, h: 420, fill: 'none', fs: 14, al: 'left' },
+  table: { w: 460, h: 160, fill: 'none', fs: 14, al: 'left' },
+  todo: { w: 340, h: 180, fill: 'none', fs: 14, al: 'left' },
+  code: { w: 460, h: 160, fill: 'none', fs: 13, al: 'left' },
+  callout: { w: 380, h: 110, fill: 'none', fs: 14, al: 'left' },
+  rich: { w: 420, h: 180, fill: 'none', fs: 14, al: 'left' },
 };
 const FONT_SIZES = [12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 64, 80, 96];
 const TOOL_KEYS = { v: 'select', n: 'sticky', t: 'text', r: 'rect', o: 'ellipse', d: 'diamond', a: 'frame', l: 'arrow', c: 'comment', s: 'sticker' };
 const isFrame = (s) => s?.t === 'frame';
 const isSticker = (s) => s?.t === 'sticker';
+const isWidget = (s) => rp.isWidgetType(s?.t);
 // 完全落在画框范围内的形状 / 卡片
 const insideBox = (f, b) => b.x >= f.x - 1 && b.y >= f.y - 1 && b.x + b.w <= f.x + f.w + 1 && b.y + b.h <= f.y + f.h + 1;
 const TOOL_HINT = {
@@ -3647,10 +3683,63 @@ function stickerInnerHTML(s, previewText) {
   const cls = p.kind === 'seal' ? 'sk-seal' : 'sk-badge';
   return `<div class="sk-body ${cls}" style="--rot:${rot}deg;--sk-bg:${p.bg};--sk-fg:${p.fg}"><i class="sk-ico">${esc(p.icon)}</i><span class="sk-tx">${label}</span></div>`;
 }
+const WIDGET_CALLOUT_ICONS = { tip: '💡', note: 'ℹ️', warning: '⚠️', important: '❗', caution: '🚨', quote: '💬' };
+function widgetInnerHTML(s) {
+  if (s.t === 'table') {
+    const d = s.data || { headers: ['列 1', '列 2'], rows: [['', '']], aligns: ['left', 'left'] };
+    const headers = d.headers || [];
+    const aligns = d.aligns || [];
+    const ths = headers.map((h, ci) => `<th data-cell="h:${ci}" style="text-align:${aligns[ci] || 'left'}">${esc(h)}</th>`).join('');
+    const trs = (d.rows || []).map((row, ri) => `<tr>${headers.map((_, ci) => `<td data-cell="${ri}:${ci}" style="text-align:${aligns[ci] || 'left'}">${esc(row?.[ci] ?? '')}</td>`).join('')}</tr>`).join('');
+    return `<div class="wg-card wg-table"><table><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></div>`;
+  }
+  if (s.t === 'todo') {
+    const d = s.data || { title: '', items: [] };
+    const items = Array.isArray(d.items) ? d.items : [];
+    const done = items.filter((it) => it.done).length;
+    const pct = items.length ? Math.round((done / items.length) * 100) : 0;
+    const rows = items.map((it, i) => `<li class="todo-item${it.done ? ' done' : ''}">
+      <button type="button" class="todo-chk${it.done ? ' done' : ''}" data-todo-toggle="${i}" aria-pressed="${!!it.done}" aria-label="${it.done ? '标记未完成' : '标记完成'}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg></button>
+      <span class="todo-tx" data-todo-idx="${i}">${esc(it.text || '')}</span>
+      <button type="button" class="todo-del" data-todo-del="${i}" title="删除此项" aria-label="删除此项">×</button>
+    </li>`).join('');
+    return `<div class="wg-card wg-todo">
+      <div class="wg-todo-head"><span class="wg-todo-title">${esc(d.title || '待办清单')}</span><span class="wg-todo-count">${done}/${items.length}</span></div>
+      <div class="wg-todo-prog"><i style="width:${pct}%"></i></div>
+      <ul class="todo-list">${rows}</ul>
+      <button type="button" class="todo-add" data-todo-add="+">+ 添加待办</button>
+    </div>`;
+  }
+  if (s.t === 'code') {
+    const d = s.data || { lang: '', code: '' };
+    return `<div class="wg-card wg-code">
+      <div class="wg-code-head"><span class="wg-lang">${esc(d.lang || 'code')}</span><button type="button" class="wg-copy" data-code-copy="1">复制</button></div>
+      <pre><code>${esc(d.code || '')}</code></pre>
+    </div>`;
+  }
+  if (s.t === 'callout') {
+    const d = s.data || { kind: 'quote', title: '引用', text: '' };
+    const k = WIDGET_CALLOUT_ICONS[d.kind] ? d.kind : 'quote';
+    return `<div class="wg-card wg-callout wg-co-${k}">
+      <div class="wg-co-head"><span>${WIDGET_CALLOUT_ICONS[k]}</span><span>${esc(d.title || '引用')}</span></div>
+      <div class="wg-co-body">${esc(d.text || '')}</div>
+    </div>`;
+  }
+  return `<div class="wg-card wg-rich">${rp.renderRichMarkdown(s.text || '')}</div>`;
+}
 function shapeHTML(s) {
   const sel = isPicked(s.id), single = sel && selIds().length === 1;
   // 画框始终压在最底层：比箭头层（z-index 0）、所有形状和卡片都低，框之间仍保持各自先后
   const zi = isFrame(s) ? -100000 + Math.max(-50000, Math.min(50000, Number.isFinite(s.z) ? s.z : 0)) : (Number.isFinite(s.z) ? s.z : 1);
+  if (isWidget(s)) {
+    const w = Math.round(s.w || SH_DEF[s.t]?.w || 360), h = Math.round(s.h || SH_DEF[s.t]?.h || 140);
+    const style = `left:${Math.round(s.x)}px;top:${Math.round(s.y)}px;width:${w}px;height:${h}px;z-index:${zi};`;
+    const handles = single && !s.lk
+      ? ['n', 'e', 's', 'w'].map((k) => `<i class="sh-edge se-${k}" data-handle="${k}"></i>`).join('')
+        + ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].map((k) => `<i class="sh-h h-${k}" data-handle="${k}"></i>`).join('')
+      : '';
+    return `<div class="shape st-${s.t} st-widget${sel ? ' picked' : ''}${s.lk ? ' locked' : ''}" data-sid="${s.id}" style="${style}">${widgetInnerHTML(s)}${handles}${s.lk ? `<i class="lock-badge" title="已锁定">${LOCK_SVG}</i>` : ''}</div>`;
+  }
   if (isSticker(s)) {
     const p = sk.stickerById(s.sk);
     const w = Math.round(s.w || p.w), h = Math.round(s.h || p.h);
@@ -3735,7 +3824,7 @@ function autoContrast() {
   };
   const filled = b.shapes.filter((s) => own(s)).sort((x, y) => zOf(y) - zOf(x)); // 上层在前
   for (const s of b.shapes) {
-    if (isSticker(s)) continue;
+    if (isSticker(s) || isWidget(s)) continue;
     const el = shEl(s.id);
     if (!el) continue;
     let bg = isFrame(s) ? null : own(s);
@@ -4084,6 +4173,13 @@ function commitEditingText() {
   if (!id) return;
   editingShape = null;
   const s = shapeById(id), el = shEl(id), tx = el?.querySelector('.sh-tx');
+  if (!tx) {
+    el?.querySelector('[contenteditable="true"], [contenteditable="plaintext-only"]')?.blur?.();
+    editSnap = null;
+    sendCollabCursor(undefined, undefined, '', { immediate: true });
+    flushDeferredCollab();
+    return;
+  }
   let changedText = false;
   if (s && tx) {
     s.text = tx.innerText.replace(/\n$/, '').replace(/^\n+|\n+$/g, '');
@@ -4098,10 +4194,196 @@ function commitEditingText() {
   if (b && changedText) saveArea(b);
   flushDeferredCollab();
 }
+function fitWidgetHeight(s, el) {
+  if (!s || !el || !isWidget(s)) return;
+  const card = el.querySelector('.wg-card');
+  if (!card) return;
+  const h = Math.max(64, Math.ceil(card.scrollHeight + 2));
+  s.h = h;
+  el.style.height = `${h}px`;
+}
+function startWidgetInlineEdit(id, selector, onCommit) {
+  let s = shapeById(id);
+  if (!s || !isWidget(s)) return;
+  if (s.lk) return toast('已锁定：先解锁（Ctrl + Shift + L）才能编辑');
+  if (editingShape) commitEditingText();
+  if (!(isPicked(id) && selIds().length === 1)) { state.bsel = pickShapes([id]); renderCanvas(); }
+  s = shapeById(id);
+  const el = shEl(id);
+  const target = el?.querySelector(selector);
+  if (!s || !el || !target) return;
+  const orig = target.innerText;
+  const snap = snapBoard();
+  editingShape = id;
+  el.classList.add('editing');
+  try { target.contentEditable = 'plaintext-only'; } catch { target.contentEditable = 'true'; }
+  if (target.contentEditable !== 'plaintext-only') target.contentEditable = 'true';
+  target.focus({ preventScroll: true });
+  const r = document.createRange();
+  r.selectNodeContents(target);
+  const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+  sendCollabCursor(undefined, undefined, '正在编辑内容', { immediate: true });
+  let canceled = false;
+  const cleanup = () => {
+    target.removeEventListener('keydown', onKey);
+    target.removeEventListener('blur', onBlur);
+  };
+  const onKey = (ev) => {
+    if (ev.key === 'Escape') {
+      canceled = true;
+      target.innerText = orig;
+      target.blur();
+    } else if (ev.key === 'Enter' && !ev.shiftKey) {
+      ev.preventDefault();
+      target.blur();
+    }
+  };
+  const onBlur = async () => {
+    cleanup();
+    editingShape = null;
+    target.contentEditable = 'false';
+    el.classList.remove('editing');
+    const nextVal = target.innerText.replace(/\r?\n$/, '');
+    if (!canceled && nextVal !== orig) {
+      record(snap);
+      onCommit(nextVal, s);
+      renderCanvas();
+      fitWidgetHeight(s, shEl(s.id));
+      drawLinks();
+      await saveBoard();
+    }
+    sendCollabCursor(undefined, undefined, '', { immediate: true });
+    flushDeferredCollab();
+  };
+  target.addEventListener('keydown', onKey);
+  target.addEventListener('blur', onBlur);
+}
+async function editWidgetModal(id) {
+  const s = shapeById(id);
+  if (!s || !isWidget(s)) return;
+  if (s.lk) return toast('已锁定：先解锁（Ctrl + Shift + L）才能编辑');
+  if (s.t === 'code') {
+    const res = await dialog(
+      `<h3>编辑代码块</h3><input type="text" name="lang" value="${esc(s.data?.lang || '')}" placeholder="语言（如 js / python / sql）"><textarea name="code" placeholder="输入代码…">${esc(s.data?.code || '')}</textarea>${actions('保存')}`,
+      (f) => ({ lang: f.lang.value.trim(), code: f.code.value.replace(/\r\n?/g, '\n') }),
+    );
+    if (!res) return;
+    record();
+    s.data = { ...(s.data || {}), lang: res.lang, code: res.code };
+  } else if (s.t === 'callout') {
+    const curKind = s.data?.kind || 'quote';
+    const res = await dialog(
+      `<h3>编辑提示框</h3><select name="kind"><option value="tip" ${curKind === 'tip' ? 'selected' : ''}>💡 提示 (TIP)</option><option value="note" ${curKind === 'note' ? 'selected' : ''}>ℹ️ 说明 (NOTE)</option><option value="important" ${curKind === 'important' ? 'selected' : ''}>❗ 重要 (IMPORTANT)</option><option value="warning" ${curKind === 'warning' ? 'selected' : ''}>⚠️ 注意 (WARNING)</option><option value="caution" ${curKind === 'caution' ? 'selected' : ''}>🚨 警告 (CAUTION)</option><option value="quote" ${curKind === 'quote' ? 'selected' : ''}>💬 引用 (QUOTE)</option></select><input type="text" name="title" value="${esc(s.data?.title || '')}" placeholder="标题"><textarea name="text" placeholder="提示内容…">${esc(s.data?.text || '')}</textarea>${actions('保存')}`,
+      (f) => ({ kind: f.kind.value, title: f.title.value.trim() || '提示', text: f.text.value.replace(/\r\n?/g, '\n') }),
+    );
+    if (!res) return;
+    record();
+    s.data = { ...(s.data || {}), kind: res.kind, title: res.title, text: res.text };
+  } else if (s.t === 'rich') {
+    const res = await dialog(
+      `<h3>编辑 Markdown 内容</h3><textarea name="md" placeholder="支持 # 标题、**加粗**、` + '`代码`' + `、- 列表…">${esc(s.text || '')}</textarea>${actions('保存')}`,
+      (f) => ({ md: f.md.value.replace(/\r\n?/g, '\n') }),
+    );
+    if (!res) return;
+    record();
+    s.text = res.md;
+  } else if (s.t === 'table') {
+    const curMd = rp.tableToMarkdown(s.data);
+    const res = await dialog(
+      `<h3>编辑表格（Markdown）</h3><textarea name="md" placeholder="| 列1 | 列2 |">${esc(curMd)}</textarea>${actions('保存')}`,
+      (f) => ({ md: f.md.value.replace(/\r\n?/g, '\n') }),
+    );
+    if (!res) return;
+    const parsed = rp.parseMarkdownBlocks(res.md).find((b) => b.type === 'table');
+    if (!parsed) return toast('未识别到有效的 Markdown 表格格式', { error: true });
+    record();
+    s.data = parsed.data;
+  } else if (s.t === 'todo') {
+    const curMd = rp.todoToMarkdown(s.data);
+    const res = await dialog(
+      `<h3>编辑待办清单</h3><textarea name="md" placeholder="- [ ] 待办事项">${esc(curMd)}</textarea>${actions('保存')}`,
+      (f) => ({ md: f.md.value.replace(/\r\n?/g, '\n') }),
+    );
+    if (!res) return;
+    const parsed = rp.parseMarkdownBlocks(res.md).find((b) => b.type === 'todo');
+    if (!parsed) return toast('未识别到待办事项格式', { error: true });
+    record();
+    s.data = parsed.data;
+  }
+  renderCanvas();
+  fitWidgetHeight(s, shEl(s.id));
+  await saveBoard();
+}
+$('#world')?.addEventListener('click', async (e) => {
+  if (!isCanvas(state.view)) return;
+  const toggleBtn = e.target.closest('[data-todo-toggle]');
+  if (toggleBtn) {
+    const sh = toggleBtn.closest('.shape');
+    const s = sh && shapeById(sh.dataset.sid);
+    const idx = Number(toggleBtn.dataset.todoToggle);
+    if (!s || s.t !== 'todo' || !s.data?.items?.[idx]) return;
+    if (s.lk) return toast('已锁定：先解锁（Ctrl + Shift + L）才能勾选');
+    record();
+    s.data.items[idx].done = !s.data.items[idx].done;
+    renderCanvas();
+    fitWidgetHeight(s, shEl(s.id));
+    await saveBoard();
+    return;
+  }
+  const addBtn = e.target.closest('[data-todo-add]');
+  if (addBtn) {
+    const sh = addBtn.closest('.shape');
+    const s = sh && shapeById(sh.dataset.sid);
+    if (!s || s.t !== 'todo') return;
+    if (s.lk) return toast('已锁定：先解锁（Ctrl + Shift + L）才能添加');
+    record();
+    s.data ||= { title: '', items: [] };
+    s.data.items ||= [];
+    const idx = s.data.items.length;
+    s.data.items.push({ text: '新待办', done: false });
+    state.bsel = pickShapes([s.id]);
+    renderCanvas();
+    fitWidgetHeight(s, shEl(s.id));
+    await saveBoard();
+    startWidgetInlineEdit(s.id, `.todo-tx[data-todo-idx="${idx}"]`, (val) => {
+      const clean = val.trim();
+      if (clean) s.data.items[idx].text = clean;
+      else s.data.items.splice(idx, 1);
+    });
+    return;
+  }
+  const delBtn = e.target.closest('[data-todo-del]');
+  if (delBtn) {
+    const sh = delBtn.closest('.shape');
+    const s = sh && shapeById(sh.dataset.sid);
+    const idx = Number(delBtn.dataset.todoDel);
+    if (!s || s.t !== 'todo' || !s.data?.items?.[idx]) return;
+    if (s.lk) return toast('已锁定：先解锁（Ctrl + Shift + L）才能删除');
+    record();
+    s.data.items.splice(idx, 1);
+    renderCanvas();
+    fitWidgetHeight(s, shEl(s.id));
+    await saveBoard();
+    return;
+  }
+  const copyBtn = e.target.closest('[data-code-copy]');
+  if (copyBtn) {
+    const sh = copyBtn.closest('.shape');
+    const s = sh && shapeById(sh.dataset.sid);
+    if (!s || s.t !== 'code') return;
+    try {
+      await navigator.clipboard.writeText(s.data?.code || '');
+      toast('已复制代码');
+    } catch {
+      toast('复制失败，请手动选中代码复制', { error: true });
+    }
+  }
+});
 function startEdit(id, opts = {}) {
   let s = shapeById(id);
   if (!s) return;
   if (isSticker(s)) { editStickerText(id); return; }
+  if (isWidget(s)) { editWidgetModal(id); return; }
   if (s.lk) { toast('已锁定：先解锁（Ctrl + Shift + L）才能编辑文字'); return; }
   const editingPeer = !opts.keep && collabSession?.getPeers?.().find((p) => p.editingId === id && Date.now() - (p.lastSeen || 0) < 10000);
   if (editingPeer) {
@@ -4133,7 +4415,7 @@ function startEdit(id, opts = {}) {
 // 便签、矩形、圆形、菱形都适用，文字框会自己长高、画框的标题在框外，所以不需要
 function fitSticky(s, el) {
   const tx = el?.querySelector('.sh-tx');
-  if (!tx || s.t === 'text' || s.t === 'frame') return;
+  if (!tx || s.t === 'text' || s.t === 'frame' || isWidget(s)) return;
   let fs = s.fs || SH_DEF[s.t]?.fs || 16;
   el.style.setProperty('--fs', `${fs}px`);
   if (!s.text && !el.classList.contains('editing')) return;
@@ -4151,11 +4433,12 @@ function fitSticky(s, el) {
   }
   el.style.setProperty('--fs', `${Math.floor(lo * 10) / 10}px`);
 }
-const fitAllShapeText = () => { for (const s of boardOf()?.shapes || []) if (s.text && s.t !== 'text' && s.t !== 'frame' && !isSticker(s)) fitSticky(s, shEl(s.id)); };
+const fitAllShapeText = () => { for (const s of boardOf()?.shapes || []) if (s.text && s.t !== 'text' && s.t !== 'frame' && !isSticker(s) && !isWidget(s)) fitSticky(s, shEl(s.id)); };
 // 网页字体加载完成后字宽会变，重新量一次，避免文字溢出
 document.fonts?.ready?.then(() => { if (isCanvas(state.view)) fitAllShapeText(); });
 document.fonts?.addEventListener?.('loadingdone', () => { if (isCanvas(state.view)) fitAllShapeText(); });
 function fitShapeText(s, el) {
+  if (isWidget(s)) return;
   if (s.t !== 'text') { fitSticky(s, el); return; } // 便签和各种形状：大小不变，字自动缩小
   if (s.t === 'frame') return; // 画框的标题在框外，不影响框的大小
   const tx = el.querySelector('.sh-tx');
@@ -4171,6 +4454,10 @@ async function finishEdit() {
   const s = shapeById(id), el = shEl(id);
   if (!s || !el) { sendCollabCursor(undefined, undefined, '', { immediate: true }); flushDeferredCollab(); return; }
   const tx = el.querySelector('.sh-tx');
+  if (!tx) {
+    el.querySelector('[contenteditable="true"], [contenteditable="plaintext-only"]')?.blur?.();
+    return;
+  }
   tx.contentEditable = 'false';
   el.classList.remove('editing');
   s.text = tx.innerText.replace(/\n$/, '').replace(/^\n+|\n+$/g, '');
@@ -4334,7 +4621,7 @@ const hideSizeTip = () => { const t = $('#sizeTip'); if (t) t.hidden = true; };
 // ---- 按下 / 拖动 / 松开 ----
 function boardDown(e) {
   if (!isCanvas(state.view)) return false;
-  if (e.target.closest('.sh-tx[contenteditable="true"], .sh-tx[contenteditable="plaintext-only"]')) return true;
+  if (e.target.closest('.sh-tx[contenteditable="true"], .sh-tx[contenteditable="plaintext-only"], [data-todo-toggle], [data-todo-add], [data-todo-del], [data-code-copy], [data-cell][contenteditable="true"], [data-cell][contenteditable="plaintext-only"], .todo-tx[contenteditable="true"], .todo-tx[contenteditable="plaintext-only"]')) return true;
   if (editingShape) finishEdit();
   const p = toWorld(e.clientX, e.clientY);
   const handle = e.target.closest('[data-handle]'), dot = e.target.closest('[data-dot]'), lend = e.target.closest('[data-lend]');
@@ -4460,7 +4747,7 @@ function makeDragCopies(d) {
   const b = boardOf(), map = new Map(), top = topOrder(state.view);
   const inner = innerLinks(new Set(d.items.map((it) => it.s.id)));
   const copies = d.items.map((it, i) => {
-    const c = { ...it.s, x: it.o.x, y: it.o.y, id: uid(), z: top + i };
+    const c = { ...it.s, x: it.o.x, y: it.o.y, id: uid(), z: top + i, ...(it.s.data ? { data: JSON.parse(JSON.stringify(it.s.data)) } : {}) };
     delete c._t; map.set(it.s.id, c.id); return c;
   });
   b.shapes.push(...copies);
@@ -4558,7 +4845,8 @@ function boardMove(e) {
     }
     Object.assign(s, { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) });
     Object.assign(bd.el.style, { left: `${s.x}px`, top: `${s.y}px`, width: `${s.w}px`, height: `${s.h}px` });
-    fitSticky(s, bd.el); // 缩放时字号跟着适配（文字框、画框会自动跳过）
+    if (isWidget(s)) { if (!k.includes('s') && !k.includes('n')) fitWidgetHeight(s, bd.el); }
+    else fitSticky(s, bd.el); // 缩放时字号跟着适配（文字框、画框会自动跳过）
     showGuides(gx, gy, s);
     showSizeTip(e, s.w, s.h);
     drawLinks();
@@ -4687,7 +4975,7 @@ async function boardUp(e) {
       if (d.copied) toast(`已复制 ${d.items.length} 个形状`);
     }
     else if (d.shiftToggle) selectBoard(pickShapes(selIds().filter((x) => x !== d.clicked))); // Shift + 点已选中的 → 移出多选
-    else if (d.mode === 'move' && d.was && !isFrame(shapeById(d.clicked)) && !isSticker(shapeById(d.clicked))) startEdit(d.clicked); // 再点一下已选中的形状 → 编辑文字（画框/贴纸用双击）
+    else if (d.mode === 'move' && d.was && !isFrame(shapeById(d.clicked)) && !isSticker(shapeById(d.clicked)) && !isWidget(shapeById(d.clicked))) startEdit(d.clicked); // 再点一下已选中的形状 → 编辑文字（画框/贴纸/智能组件用双击）
     else { decorateBoard(); positionFmt(); }
     return true;
   }
@@ -4794,7 +5082,7 @@ async function cloneShapes(list, links, dx, dy) {
   if (!b || !list.length) return;
   record();
   const map = new Map(), top = topOrder(state.view);
-  const copies = list.map((s, i) => { const c = { ...s, id: uid(), x: Math.round(s.x + dx), y: Math.round(s.y + dy), z: top + i }; delete c._t; map.set(s.id, c.id); return c; });
+  const copies = list.map((s, i) => { const c = { ...s, id: uid(), x: Math.round(s.x + dx), y: Math.round(s.y + dy), z: top + i, ...(s.data ? { data: JSON.parse(JSON.stringify(s.data)) } : {}) }; delete c._t; map.set(s.id, c.id); return c; });
   b.shapes.push(...copies);
   for (const l of links) if (map.has(l.from.id) && map.has(l.to.id)) b.links.push({ ...l, id: uid(), from: { id: map.get(l.from.id) }, to: { id: map.get(l.to.id) } });
   state.bsel = pickShapes(copies.map((c) => c.id));
@@ -5081,11 +5369,29 @@ function positionFmt() {
         <span class="sep"></span>
         ${fbtn('front', 'front', '置于顶层 · Ctrl+]')}${fbtn('back', 'back', '置于底层 · Ctrl+[')}${fbtn('dup', 'copy', '复制一份 · Ctrl+D')}${fbtn('lock', 'lock', items.every((x) => x.lk) ? '解锁 · Ctrl+Shift+L' : '锁定 · Ctrl+Shift+L', items.every((x) => x.lk))}${fbtn('del', 'trash', '删除 · Delete')}
         ${fmtPop === 'sticker' ? `<div class="fb-pop sk-swap-pop" role="menu">${sk.STICKERS.map((st) => `<button type="button" class="sk-pick mini${s.sk === st.id ? ' on' : ''}" data-fmt="sk" data-v="${st.id}" title="${esc(st.label)}">${stickerInnerHTML(st, st.label)}</button>`).join('')}</div>` : ''}`;
+    } else if (sel.type === 'shape' && items.every(isWidget)) {
+      const s = items[items.length - 1], many = items.length > 1;
+      let extraBtns = '';
+      if (!many) {
+        if (s.t === 'table') {
+          extraBtns = `<button type="button" class="fb-btn" data-fmt="wg-add-row">+ 行</button><button type="button" class="fb-btn" data-fmt="wg-add-col">+ 列</button><button type="button" class="fb-btn" data-fmt="wg-copy-md">复制 Markdown</button><button type="button" class="fb-btn" data-fmt="wg-edit">编辑</button>`;
+        } else if (s.t === 'todo') {
+          extraBtns = `<button type="button" class="fb-btn" data-fmt="wg-add-todo">+ 待办</button><button type="button" class="fb-btn" data-fmt="wg-copy-md">复制 Markdown</button><button type="button" class="fb-btn" data-fmt="wg-edit">编辑</button>`;
+        } else if (s.t === 'code') {
+          extraBtns = `<button type="button" class="fb-btn" data-fmt="wg-copy-code">复制代码</button><button type="button" class="fb-btn" data-fmt="wg-edit">编辑代码</button>`;
+        } else {
+          extraBtns = `<button type="button" class="fb-btn" data-fmt="wg-edit">编辑内容</button>`;
+        }
+      }
+      bar.innerHTML = `${many ? `<span class="fb-count">${items.length} 个块</span>` : `<span class="fb-count">${SHAPE_NAMES[s.t] || '内容'}</span>`}
+        ${extraBtns ? `<span class="sep"></span>${extraBtns}` : ''}
+        <span class="sep"></span>
+        ${fbtn('front', 'front', '置于顶层 · Ctrl+]')}${fbtn('back', 'back', '置于底层 · Ctrl+[')}${fbtn('dup', 'copy', '复制一份 · Ctrl+D')}${fbtn('lock', 'lock', items.every((x) => x.lk) ? '解锁 · Ctrl+Shift+L' : '锁定 · Ctrl+Shift+L', items.every((x) => x.lk))}${fbtn('del', 'trash', '删除 · Delete')}`;
     } else if (sel.type === 'shape') {
       const s = items[items.length - 1], many = items.length > 1, col = shColor(s);
       const sameT = items.every((x) => x.t === s.t);
       bar.innerHTML = `${many ? `<span class="fb-count">${items.length} 个</span>` : ''}
-        <select data-fmt="shape" aria-label="形状" data-tip="形状">${sameT ? '' : '<option value="" selected>混合</option>'}${Object.entries(SHAPE_NAMES).filter(([k]) => k !== 'sticker').map(([k, n]) => `<option value="${k}" ${sameT && k === s.t ? 'selected' : ''}>${n}</option>`).join('')}</select>
+        <select data-fmt="shape" aria-label="形状" data-tip="形状">${sameT ? '' : '<option value="" selected>混合</option>'}${Object.entries(SHAPE_NAMES).filter(([k]) => k !== 'sticker' && !rp.isWidgetType(k)).map(([k, n]) => `<option value="${k}" ${sameT && k === s.t ? 'selected' : ''}>${n}</option>`).join('')}</select>
         <span class="sep"></span>
         <button type="button" class="fb-chip${fmtPop === 'fill' ? ' open' : ''}" data-fmt="pop" data-v="fill" data-tip="填充颜色" aria-label="填充颜色" aria-expanded="${fmtPop === 'fill'}">
           <i class="sw${col ? '' : ' none'}" style="--c:${col ? col.bg : 'transparent'};--d:${col ? col.bd : 'var(--border)'}"></i><svg viewBox="0 0 24 24">${FI.chev}</svg></button>
@@ -5133,6 +5439,43 @@ async function applyFmt(act, v) {
   if (act === 'arrange') return v && alignSel(v);
   if (act === 'label') return editLinkLabel(sel.id);
   if (act === 'sk-text') return selShapes()[0] && editStickerText(selShapes()[0].id);
+  if (act === 'wg-edit') return selShapes()[0] && editWidgetModal(selShapes()[0].id);
+  if (act === 'wg-copy-code') {
+    const s = selShapes()[0];
+    if (s?.t === 'code') { try { await navigator.clipboard.writeText(s.data?.code || ''); toast('已复制代码'); } catch { toast('复制失败', { error: true }); } }
+    return;
+  }
+  if (act === 'wg-copy-md') {
+    const s = selShapes()[0];
+    const md = s?.t === 'table' ? rp.tableToMarkdown(s.data) : s?.t === 'todo' ? rp.todoToMarkdown(s.data) : s?.text || '';
+    if (md) { try { await navigator.clipboard.writeText(md); toast('已复制为 Markdown'); } catch { toast('复制失败', { error: true }); } }
+    return;
+  }
+  if (act === 'wg-add-row' || act === 'wg-add-col' || act === 'wg-add-todo') {
+    const s = selShapes()[0];
+    if (!s) return;
+    if (s.lk) return toast('已锁定：先解锁才能修改');
+    record();
+    if (act === 'wg-add-row' && s.t === 'table') {
+      s.data ||= { headers: ['列 1', '列 2'], rows: [], aligns: ['left', 'left'] };
+      const cols = Math.max(1, s.data.headers?.length || 2);
+      s.data.rows.push(Array.from({ length: cols }, () => ''));
+    } else if (act === 'wg-add-col' && s.t === 'table') {
+      s.data ||= { headers: ['列 1'], rows: [], aligns: ['left'] };
+      s.data.headers.push(`列 ${s.data.headers.length + 1}`);
+      s.data.aligns ||= [];
+      s.data.aligns.push('left');
+      (s.data.rows || []).forEach((r) => r.push(''));
+      s.w = Math.min(880, s.w + 110);
+    } else if (act === 'wg-add-todo' && s.t === 'todo') {
+      s.data ||= { title: '', items: [] };
+      s.data.items.push({ text: '新待办', done: false });
+    }
+    renderCanvas();
+    fitWidgetHeight(s, shEl(s.id));
+    await saveBoard();
+    return;
+  }
   if (act === 'shape' && !v) return;
   record();
   if (act === 'fill' || act === 'lcolor' || act === 'sk') fmtPop = null;
@@ -6769,6 +7112,39 @@ function shapeMenu(anchor, s) {
     );
     return openMenu(anchor, items);
   }
+  if (isWidget(s)) {
+    if (s.t === 'table') {
+      items.push(
+        { text: '编辑表格', run: () => editWidgetModal(s.id) },
+        { text: '+ 新增一行', run: () => applyFmt('wg-add-row') },
+        { text: '+ 新增一列', run: () => applyFmt('wg-add-col') },
+        { text: '复制为 Markdown', run: () => applyFmt('wg-copy-md') },
+      );
+    } else if (s.t === 'todo') {
+      items.push(
+        { text: '+ 添加待办', run: () => applyFmt('wg-add-todo') },
+        { text: '编辑清单', run: () => editWidgetModal(s.id) },
+        { text: '复制为 Markdown', run: () => applyFmt('wg-copy-md') },
+      );
+    } else if (s.t === 'code') {
+      items.push(
+        { text: '编辑代码', run: () => editWidgetModal(s.id) },
+        { text: '复制代码', run: () => applyFmt('wg-copy-code') },
+      );
+    } else {
+      items.push({ text: '编辑内容', run: () => editWidgetModal(s.id) });
+    }
+    items.push(
+      '-', { label: '调整图层' },
+      { text: '置于顶层', run: () => applyFmt('front') },
+      { text: '置于底层', run: () => applyFmt('back') },
+      '-',
+      { text: '复制一份', run: () => duplicateSel() },
+      { text: s.lk ? '解锁' : '锁定', run: () => toggleLock() },
+      { text: '删除', danger: true, run: () => deleteBoardSel() },
+    );
+    return openMenu(anchor, items);
+  }
   items.push(
     { label: '文字' },
     { text: '编辑文字', run: () => startEdit(s.id) },
@@ -6777,7 +7153,7 @@ function shapeMenu(anchor, s) {
     { text: '缩小字号', run: () => applyFmt('fs-') },
     { text: s.al === 'left' ? '居中对齐' : '左对齐', run: () => applyFmt('align') },
     '-', { label: '图形变换' },
-    ...Object.entries(SHAPE_NAMES).filter(([k]) => k !== 'sticker').map(([k, n]) => ({
+    ...Object.entries(SHAPE_NAMES).filter(([k]) => k !== 'sticker' && !rp.isWidgetType(k)).map(([k, n]) => ({
       text: n, checked: s.t === k, run: () => applyFmt('shape', k),
     })),
     '-', { label: '调整图层' },
@@ -8414,65 +8790,90 @@ document.addEventListener('contextmenu', (e) => {
     }
   }
 });
-async function pasteCanvasText(areaId, rawText) {
-  const cleanText = rawText.replace(/\r\n?/g, '\n').replace(/^\n+|\n+$/g, '');
-  if (!cleanText.trim()) return;
+const PASTE_TOAST_MAP = {
+  table: '已粘贴为表格（双击单元格可编辑）',
+  todo: '已粘贴为待办清单（可点击勾选）',
+  code: '已粘贴为代码块',
+  callout: '已粘贴为提示框',
+  rich: '已粘贴为排版笔记块',
+  text: '已粘贴为文字框',
+};
+async function pasteCanvasText(areaId, rawText, htmlText = '') {
+  const blocks = rp.parseClipboard(rawText, htmlText);
+  if (!blocks.length) return;
   const b = boardOf(areaId);
   if (!b) return;
-  const lines = cleanText.split('\n');
-  let maxUnits = 0;
-  for (const line of lines) {
-    const expanded = line.replace(/\t/g, '    ');
-    let units = 0;
-    for (const ch of expanded) units += /[^\x00-\xff]/.test(ch) ? 1 : 0.56;
-    if (units > maxUnits) maxUnits = units;
-  }
-  const fs = SH_DEF.text.fs;
-  const w = Math.max(SH_DEF.text.w, Math.min(640, Math.ceil(maxUnits * fs + 28)));
-  const estH = Math.max(SH_DEF.text.h, lines.length * Math.ceil(fs * 1.45) + 12);
-  let x = 0, y = 0;
+  const gap = 20;
+  const sizes = blocks.map((blk) => rp.estimateBlockSize(blk));
+  const maxW = Math.max(...sizes.map((sz) => sz.w));
+  const totalH = sizes.reduce((sum, sz) => sum + sz.h, 0) + gap * Math.max(0, blocks.length - 1);
+  let center = { x: 0, y: 0 };
   if (state.view === areaId) {
     const r = $('#viewport').getBoundingClientRect();
-    const p = r.width ? toWorld(r.left + r.width / 2, r.top + r.height / 2) : { x: 0, y: 0 };
-    x = Math.round(p.x - w / 2);
-    y = Math.round(p.y - estH / 2);
+    center = r.width ? toWorld(r.left + r.width / 2, r.top + r.height / 2) : { x: 0, y: 0 };
     record();
   }
-  const s = newShape('text', x, y, w, estH);
-  s.text = cleanText;
-  b.shapes.push(s);
+  let curY = Math.round(center.y - totalH / 2);
+  const created = [];
+  for (let i = 0; i < blocks.length; i++) {
+    const blk = blocks[i], sz = sizes[i];
+    const x = state.view === areaId ? Math.round(center.x - sz.w / 2) : 0;
+    const s = newShape(blk.type, x, curY, sz.w, sz.h);
+    if (blk.type === 'text' || blk.type === 'rich') s.text = blk.text || '';
+    else s.data = blk.data;
+    b.shapes.push(s);
+    created.push(s);
+    curY += sz.h + gap;
+  }
   if (state.view === areaId) {
-    state.bsel = pickShapes([s.id]);
+    state.bsel = pickShapes(created.map((s) => s.id));
     renderCanvas();
-    const el = shEl(s.id);
-    if (el) {
-      const tx = el.querySelector('.sh-tx');
-      if (tx) {
-        const exactH = Math.max(SH_DEF.text.h, Math.ceil(tx.scrollHeight + 8));
-        s.h = exactH;
-        el.style.height = `${exactH}px`;
-      }
-      if (!reduceMotion.matches) {
-        el.animate([{ transform: 'scale(.97)', opacity: 0.6 }, { transform: 'none', opacity: 1 }], { duration: 170, easing: 'cubic-bezier(.2,.9,.3,1.2)' });
+    // Measure exact rendered heights so no wrapped table row, todo list, or code line clips
+    let nextY = Math.round(center.y - totalH / 2);
+    for (let i = 0; i < created.length; i++) {
+      const s = created[i], el = shEl(s.id);
+      if (el) {
+        if (isWidget(s)) {
+          fitWidgetHeight(s, el);
+        } else if (s.t === 'text') {
+          const tx = el.querySelector('.sh-tx');
+          if (tx) {
+            const exactH = Math.max(SH_DEF.text.h, Math.ceil(tx.scrollHeight + 8));
+            s.h = exactH;
+            el.style.height = `${exactH}px`;
+          }
+        }
+        if (created.length > 1) {
+          s.y = nextY;
+          el.style.top = `${nextY}px`;
+        }
+        nextY = s.y + s.h + gap;
+        if (!reduceMotion.matches) {
+          el.animate([{ transform: 'scale(.97)', opacity: 0.6 }, { transform: 'none', opacity: 1 }], { duration: 170, easing: 'cubic-bezier(.2,.9,.3,1.2)' });
+        }
       }
     }
+    drawLinks();
+    positionFmt();
     await saveBoard();
   } else {
     await saveArea(b);
   }
-  toast('已粘贴为文字框');
+  toast(created.length > 1 ? `已智能粘贴 ${created.length} 个结构化内容块` : (PASTE_TOAST_MAP[created[0].t] || '已粘贴'));
 }
 document.addEventListener('paste', async (e) => {
   // 输入框、对话框、正在编辑的便签 / 形状文字：交给它们自己处理，别变成新卡片
   if (e.target.closest?.('input, textarea, dialog') || e.target.isContentEditable || e.target.parentElement?.isContentEditable) return;
   const files = [...(e.clipboardData?.files || [])];
   if (files.length) { e.preventDefault(); return addFiles(files.map((f) => f.name ? f : new File([f], `粘贴的图片-${Date.now()}.png`, { type: f.type }))); }
-  const text = e.clipboardData?.getData('text/plain');
-  if (text?.trim()) {
+  const html = e.clipboardData?.getData('text/html') || '';
+  const text = e.clipboardData?.getData('text/plain') || '';
+  if (text.trim() || html.trim()) {
     e.preventDefault();
     const areaId = state.view === CANVASES ? await pickCanvas() : defaultTarget();
     if (!areaId) return;
-    if (isCanvas(areaId)) { await pasteCanvasText(areaId, text); return; }
+    if (isCanvas(areaId)) { await pasteCanvasText(areaId, text, html); return; }
+    if (!text.trim()) return;
     const now = Date.now();
     const card = { id: uid(), kind: 'note', name: text.trim().split('\n')[0].slice(0, 40), text, columnId: areaId,
       order: isCanvas(areaId) ? topOrder(areaId) : orderAt(areaId, cardsIn(areaId, false).length), createdAt: now, updatedAt: now, enteredAt: now };
