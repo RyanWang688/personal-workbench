@@ -10,7 +10,13 @@ export function createNotesController(host) {
   let tagFilter = '';
   let sidebarLimit = PAGE_BATCH;
   let blocksLimit = BLOCK_BATCH;
+  const isCompactEnv = () => document.body.classList.contains('quicknote-app') || window.innerWidth <= 920;
+  let showSide = host.ls.get('notesSide', true) !== false;
   let showOutline = host.ls.get('notesOutline', true) !== false;
+  let compactSideOpen = false;
+  let compactOutlineOpen = false;
+  const effSide = () => !zenMode && (isCompactEnv() ? compactSideOpen : showSide);
+  const effOutline = () => !zenMode && (isCompactEnv() ? compactOutlineOpen : showOutline);
   let zenMode = host.ls.get('notesZen', false) === true;
   let wideDoc = host.ls.get('notesWide', false) === true;
   let fontSizeScale = host.ls.get('notesFont', 'md'); // 'sm' | 'md' | 'lg'
@@ -140,6 +146,7 @@ export function createNotesController(host) {
     activeId = id;
     viewMode = 'editor';
     blocksLimit = BLOCK_BATCH;
+    if (isCompactEnv()) { compactSideOpen = false; compactOutlineOpen = false; }
     host.ls.set('activeNote', id);
     refreshMainIfOpen();
     if (focusBlockId) {
@@ -720,10 +727,13 @@ export function createNotesController(host) {
 
     const outlineEl = root.querySelector('#notesOutline');
     if (outlineEl) {
-      outlineEl.hidden = !showOutline;
+      outlineEl.hidden = !effOutline();
       outlineEl.innerHTML = `
         <div class="no-sec">
-          <h4>页面大纲</h4>
+          <div class="no-head-row">
+            <h4>页面大纲</h4>
+            ${isCompactEnv() ? `<button type="button" class="icon-btn no-close-btn" id="noCloseDrawerBtn" aria-label="收起大纲" title="收起大纲">×</button>` : ''}
+          </div>
           ${stats.headings.length
             ? `<div class="no-toc">${stats.headings.map((h) => `<button type="button" class="no-h lvl-${h.level}" data-jump-blk="${host.esc(h.id)}">${host.esc(h.text)}</button>`).join('')}</div>`
             : `<p class="no-empty">输入 # 或 /h2 生成目录大纲</p>`}
@@ -959,6 +969,9 @@ export function createNotesController(host) {
     const allTags = [...graph.tagMap.keys()].sort((a, b) => a.localeCompare(b, 'zh-CN')).slice(0, 30);
 
     container.classList.toggle('zen-mode', zenMode);
+    container.classList.toggle('side-collapsed', !effSide());
+    container.classList.toggle('outline-collapsed', !effOutline());
+    container.classList.toggle('is-compact', isCompactEnv());
     container.dataset.font = fontSizeScale;
     container.innerHTML = `
       <aside class="notes-side" aria-label="笔记目录">
@@ -968,6 +981,7 @@ export function createNotesController(host) {
             <div class="ns-head-btns">
               <button type="button" class="btn" id="nsGraphToggle" title="切换知识网络图谱">${viewMode === 'graph' ? '返回文档' : '知识网络'}</button>
               <button type="button" class="btn primary" id="nsNewBtn">+ 新建</button>
+              ${isCompactEnv() ? `<button type="button" class="icon-btn" id="nsCloseDrawerBtn" title="收起目录">×</button>` : ''}
             </div>
           </div>
           <div class="ns-search-row">
@@ -996,24 +1010,30 @@ export function createNotesController(host) {
         parentChain.unshift(cur);
         cur = cur.parentId ? findDoc(cur.parentId) : null;
       }
+      const recentSwitch = [...docs()].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 60);
 
       mainEl.innerHTML = `
         <header class="ne-topbar">
-          <div class="ne-crumbs">
-            <button type="button" class="ne-crumb" data-mode="graph" title="打开知识网络图谱">🕸️ 知识网络 (${graph.stats.edgeCount})</button>
-            ${parentChain.map((p) => `<span class="ne-sep">/</span><button type="button" class="ne-crumb" data-jump-doc="${host.esc(p.id)}">${host.esc(p.icon || '📝')} ${host.esc(p.title)}</button>`).join('')}
-            <span class="ne-sep">/</span>
-            <span class="ne-crumb cur">${host.esc(doc.icon || '📝')} ${host.esc(doc.title)}</span>
+          <div class="ne-top-left">
+            <button type="button" class="icon-btn${effSide() ? ' on' : ''}" id="neSideBtn" title="收起 / 展开左侧目录">◧</button>
+            <select class="ne-quick-switch" id="neQuickSwitch" aria-label="切换或选择笔记" title="快速切换已有笔记">
+              ${recentSwitch.map((d) => `<option value="${host.esc(d.id)}" ${d.id === doc.id ? 'selected' : ''}>${host.esc(d.icon || '📝')} ${host.esc(d.title)}</option>`).join('')}
+            </select>
+            <button type="button" class="icon-btn" id="neQuickNewBtn" title="新建笔记">+</button>
+            <div class="ne-crumbs">
+              <button type="button" class="ne-crumb" data-mode="graph" title="打开知识网络图谱">🕸️ 图谱 (${graph.stats.edgeCount})</button>
+              ${parentChain.map((p) => `<span class="ne-sep">/</span><button type="button" class="ne-crumb" data-jump-doc="${host.esc(p.id)}">${host.esc(p.icon || '📝')} ${host.esc(p.title)}</button>`).join('')}
+            </div>
           </div>
           <div class="ne-top-acts">
             <span class="ne-save-status" id="neSaveStatus">已保存 ✓</span>
-            ${document.body.classList.contains('quicknote-app') ? `<button type="button" class="btn primary-soft" id="neExpandAppBtn" title="显示完整方寸工作台">展开完整工作台</button>` : ''}
+            ${document.body.classList.contains('quicknote-app') ? `<button type="button" class="btn primary-soft" id="neExpandAppBtn" title="显示完整方寸工作台">完整工作台</button>` : ''}
             <button type="button" class="icon-btn" id="neFontBtn" title="切换阅读字号：小 / 舒适 / 大">A</button>
             <button type="button" class="icon-btn${wideDoc ? ' on' : ''}" id="neWidthBtn" title="切换页宽：标准阅读 / 宽屏视图">⇔</button>
             <button type="button" class="icon-btn${zenMode ? ' on' : ''}" id="neZenBtn" title="专注阅读模式：隐藏两侧栏">⛶</button>
-            <button type="button" class="btn" id="neFloatOpenBtn" title="在悬浮窗中打开 (Alt+N)">悬浮窗</button>
+            ${document.body.classList.contains('quicknote-app') ? '' : `<button type="button" class="btn" id="neFloatOpenBtn" title="开关悬浮笔记窗口 (Alt+N)">悬浮窗</button>`}
             <button type="button" class="btn" id="neExportMdBtn" title="导出 Markdown">导出 MD</button>
-            <button type="button" class="icon-btn${showOutline ? ' on' : ''}" id="neOutlineBtn" title="切换大纲与反向链接">☰</button>
+            <button type="button" class="icon-btn${effOutline() ? ' on' : ''}" id="neOutlineBtn" title="收起 / 展开右侧大纲与反向链接">☰</button>
           </div>
         </header>
         <div class="ne-fmtbar" id="neFmtBar" role="toolbar" aria-label="笔记格式工具栏">
@@ -1149,6 +1169,38 @@ export function createNotesController(host) {
         onMutate(doc, { metaOnly: true });
       });
 
+      mainEl.querySelector('#neSideBtn')?.addEventListener('click', () => {
+        if (zenMode) { zenMode = false; host.ls.set('notesZen', false); container.classList.remove('zen-mode'); mainEl.querySelector('#neZenBtn')?.classList.remove('on'); }
+        if (isCompactEnv()) {
+          compactSideOpen = !compactSideOpen;
+          if (compactSideOpen) compactOutlineOpen = false;
+        } else {
+          showSide = !showSide;
+          host.ls.set('notesSide', showSide);
+        }
+        container.classList.toggle('side-collapsed', !effSide());
+        container.classList.toggle('outline-collapsed', !effOutline());
+        mainEl.querySelector('#neSideBtn')?.classList.toggle('on', effSide());
+        mainEl.querySelector('#neOutlineBtn')?.classList.toggle('on', effOutline());
+      });
+      container.querySelector('#nsCloseDrawerBtn')?.addEventListener('click', () => {
+        compactSideOpen = false;
+        container.classList.add('side-collapsed');
+        mainEl.querySelector('#neSideBtn')?.classList.remove('on');
+      });
+      mainEl.addEventListener('pointerdown', (e) => {
+        if (!isCompactEnv() || (!compactSideOpen && !compactOutlineOpen)) return;
+        if (e.target.closest('#neSideBtn, #neOutlineBtn')) return;
+        compactSideOpen = false;
+        compactOutlineOpen = false;
+        container.classList.add('side-collapsed', 'outline-collapsed');
+        mainEl.querySelector('#neSideBtn')?.classList.remove('on');
+        mainEl.querySelector('#neOutlineBtn')?.classList.remove('on');
+      });
+      mainEl.querySelector('#neQuickSwitch')?.addEventListener('change', (e) => {
+        if (e.target.value) selectDoc(e.target.value);
+      });
+      mainEl.querySelector('#neQuickNewBtn')?.addEventListener('click', () => createNewNote({ title: '快速笔记', icon: '⚡' }));
       mainEl.querySelector('#neFloatOpenBtn')?.addEventListener('click', () => openFloat(doc.id));
       mainEl.querySelector('#neExportMdBtn')?.addEventListener('click', async () => {
         const md = nc.docToMarkdown(doc);
@@ -1160,10 +1212,19 @@ export function createNotesController(host) {
         }
       });
       mainEl.querySelector('#neOutlineBtn')?.addEventListener('click', () => {
-        showOutline = !showOutline;
-        host.ls.set('notesOutline', showOutline);
+        if (zenMode) { zenMode = false; host.ls.set('notesZen', false); container.classList.remove('zen-mode'); mainEl.querySelector('#neZenBtn')?.classList.remove('on'); }
+        if (isCompactEnv()) {
+          compactOutlineOpen = !compactOutlineOpen;
+          if (compactOutlineOpen) compactSideOpen = false;
+        } else {
+          showOutline = !showOutline;
+          host.ls.set('notesOutline', showOutline);
+        }
         renderOutlineAndLinks(container, doc);
-        container.querySelector('#neOutlineBtn')?.classList.toggle('on', showOutline);
+        container.classList.toggle('side-collapsed', !effSide());
+        container.classList.toggle('outline-collapsed', !effOutline());
+        mainEl.querySelector('#neSideBtn')?.classList.toggle('on', effSide());
+        mainEl.querySelector('#neOutlineBtn')?.classList.toggle('on', effOutline());
       });
       mainEl.querySelector('#neZenBtn')?.addEventListener('click', () => {
         zenMode = !zenMode;
@@ -1262,6 +1323,15 @@ export function createNotesController(host) {
     });
 
     container.addEventListener('click', async (e) => {
+      if (e.target.closest('#noCloseDrawerBtn')) {
+        compactOutlineOpen = false;
+        container.classList.add('outline-collapsed');
+        const ob = container.querySelector('#neOutlineBtn');
+        if (ob) ob.classList.remove('on');
+        const oe = container.querySelector('#notesOutline');
+        if (oe) oe.hidden = true;
+        return;
+      }
       const jumpDoc = e.target.closest('[data-jump-doc]');
       if (jumpDoc) { selectDoc(jumpDoc.dataset.jumpDoc); return; }
       const createDoc = e.target.closest('[data-create-doc]');
@@ -1338,8 +1408,14 @@ export function createNotesController(host) {
           <button type="button" class="fn-close-mini" id="fnClose" aria-label="关闭悬浮笔记">×</button>
         </div>`;
       win.querySelector('#fnRestore')?.addEventListener('click', (e) => {
-        if (e.target.closest('#fnClose')) { floatState.open = false; renderFloat(); return; }
+        if (e.target.closest('#fnClose')) {
+          floatState.open = false;
+          host.ls.set('floatNoteOpen', false);
+          renderFloat();
+          return;
+        }
         floatState.minimized = false;
+        host.ls.set('floatNoteMin', false);
         renderFloat();
       });
       return;
@@ -1411,8 +1487,16 @@ export function createNotesController(host) {
       host.ls.set('activeNote', activeId);
       host.switchToNotes();
     });
-    win.querySelector('#fnMinBtn')?.addEventListener('click', () => { floatState.minimized = true; renderFloat(); });
-    win.querySelector('#fnCloseBtn')?.addEventListener('click', () => { floatState.open = false; renderFloat(); });
+    win.querySelector('#fnMinBtn')?.addEventListener('click', () => {
+      floatState.minimized = true;
+      host.ls.set('floatNoteMin', true);
+      renderFloat();
+    });
+    win.querySelector('#fnCloseBtn')?.addEventListener('click', () => {
+      floatState.open = false;
+      host.ls.set('floatNoteOpen', false);
+      renderFloat();
+    });
 
     const fnTitle = win.querySelector('#fnTitleInp');
     fnTitle?.addEventListener('input', () => {
@@ -1490,15 +1574,26 @@ export function createNotesController(host) {
     }
     floatState.open = true;
     floatState.minimized = false;
+    host.ls.set('floatNoteOpen', true);
+    host.ls.set('floatNoteMin', false);
     renderFloat();
   }
 
   function toggleFloat() {
     if (floatState.open && !floatState.minimized) {
       floatState.open = false;
+      host.ls.set('floatNoteOpen', false);
       renderFloat();
     } else {
       openFloat();
+    }
+  }
+
+  function restoreFloatIfOpen() {
+    if (host.ls.get('floatNoteOpen', false) === true && !document.body.classList.contains('quicknote-app')) {
+      floatState.open = true;
+      floatState.minimized = host.ls.get('floatNoteMin', false) === true;
+      renderFloat();
     }
   }
 
@@ -1507,19 +1602,45 @@ export function createNotesController(host) {
     if (payload.mode === 'new') {
       const doc = await createNewNote({ title: '快速笔记', icon: '⚡' });
       requestAnimationFrame(() => document.querySelector('#neTitleInput')?.focus());
-      return doc;
+      return { doc, appended: false };
     }
-    const blocks = payload.body?.trim() ? nc.markdownToBlocks(payload.body) : [nc.createBlock('p', '')];
+    const incomingBlocks = payload.body?.trim() ? nc.markdownToBlocks(payload.body) : [];
     if (payload.sourceUrl) {
       const label = payload.sourceTitle ? `来源：${payload.sourceTitle} (${payload.sourceUrl})` : `来源：${payload.sourceUrl}`;
-      blocks.push(nc.createBlock('callout', label, { icon: '🔗' }));
+      incomingBlocks.push(nc.createBlock('callout', label, { icon: '🔗' }));
     }
+    if (!incomingBlocks.length) incomingBlocks.push(nc.createBlock('p', ''));
+
+    // Append to existing note when user explicitly chose a target note
+    const targetTitle = String(payload.appendTo || '').trim().toLowerCase();
+    const existing = targetTitle ? docs().find((d) => (d.title || '').trim().toLowerCase() === targetTitle) : null;
+    if (existing) {
+      if (existing.blocks?.length && (existing.blocks.length > 1 || nc.htmlToPlainText(existing.blocks[0].text).trim())) {
+        existing.blocks.push(nc.createBlock('divider', ''));
+      }
+      if (payload.title && payload.title !== existing.title) {
+        existing.blocks.push(nc.createBlock('h3', payload.title));
+      }
+      existing.blocks.push(...incomingBlocks);
+      if (payload.tags?.length) {
+        existing.tags = [...new Set([...(existing.tags || []), ...payload.tags])];
+      }
+      await persistDoc(existing, { immediate: true, structural: true });
+      activeId = existing.id;
+      blocksLimit = Math.max(BLOCK_BATCH, existing.blocks.length);
+      viewMode = 'editor';
+      host.ls.set('activeNote', activeId);
+      refreshMainIfOpen();
+      if (floatState.open) renderFloat();
+      return { doc: existing, appended: true };
+    }
+
     const doc = nc.createNoteDoc({
       id: host.uid(),
       title: payload.title || payload.sourceTitle || '快捷摘录笔记',
       icon: payload.sourceUrl ? '🔗' : '⚡',
       tags: payload.tags || [],
-      blocks,
+      blocks: incomingBlocks,
     });
     await host.saveDoc(doc, { structural: true });
     invalidateGraph();
@@ -1529,13 +1650,14 @@ export function createNotesController(host) {
     host.ls.set('activeNote', activeId);
     refreshMainIfOpen();
     if (floatState.open) renderFloat();
-    return doc;
+    return { doc, appended: false };
   }
 
   return {
     renderView,
     openFloat,
     toggleFloat,
+    restoreFloatIfOpen,
     createNewNote,
     createQuickNoteFromPayload,
     invalidateGraph,

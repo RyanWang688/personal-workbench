@@ -598,13 +598,14 @@ function base64UrlToBytes(b64u) {
   return bytes;
 }
 
-export function encodeQuickNotePayload({ title = '', body = '', tags = [], sourceUrl = '', sourceTitle = '' } = {}) {
+export function encodeQuickNotePayload({ title = '', body = '', tags = [], sourceUrl = '', sourceTitle = '', appendTo = '' } = {}) {
   const clean = {
     title: String(title || '').trim(),
     body: String(body || '').replace(/\r\n?/g, '\n'),
     tags: Array.isArray(tags) ? tags.map((t) => String(t).replace(/^#+/, '').trim()).filter(Boolean) : [],
     sourceUrl: String(sourceUrl || '').trim(),
     sourceTitle: String(sourceTitle || '').trim(),
+    appendTo: String(appendTo || '').trim(),
   };
   return bytesToBase64Url(new TextEncoder().encode(JSON.stringify(clean)));
 }
@@ -626,6 +627,7 @@ export function parseQuickNoteHash(hash = '') {
       tags: Array.isArray(parsed.tags) ? parsed.tags.map((t) => String(t).replace(/^#+/, '').trim()).filter(Boolean) : [],
       sourceUrl: String(parsed.sourceUrl || '').trim(),
       sourceTitle: String(parsed.sourceTitle || '').trim(),
+      appendTo: String(parsed.appendTo || '').trim(),
     };
   } catch {
     return null;

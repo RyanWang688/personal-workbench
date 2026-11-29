@@ -180,6 +180,7 @@ test('encodeQuickNotePayload & parseQuickNoteHash handle Unicode payloads, #qn=n
     tags: ['#设计', 'UIUX'],
     sourceUrl: 'https://example.com/article?id=1',
     sourceTitle: 'Design Systems',
+    appendTo: '方寸笔记 · 使用指南',
   });
   const decoded = parseQuickNoteHash(`#qn=${encoded}`);
   assert.equal(decoded.mode, 'create');
@@ -188,4 +189,5 @@ test('encodeQuickNotePayload & parseQuickNoteHash handle Unicode payloads, #qn=n
   assert.deepEqual(decoded.tags, ['设计', 'UIUX']);
   assert.equal(decoded.sourceUrl, 'https://example.com/article?id=1');
   assert.equal(decoded.sourceTitle, 'Design Systems');
+  assert.equal(decoded.appendTo, '方寸笔记 · 使用指南');
 });

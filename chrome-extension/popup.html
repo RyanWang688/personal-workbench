@@ -13,11 +13,12 @@
         <img src="icons/icon48.png" alt="方寸">
         <div>
           <h1>方寸 · 快捷笔记</h1>
-          <span>随手记录 · 实时并入知识网络</span>
+          <span>可新建或追加到已有笔记 · 随时悬浮</span>
         </div>
       </div>
       <div class="qn-hacts">
-        <button type="button" class="qn-icon-btn" id="openBoardBtn" title="打开完整笔记工作台">工作台 ↗</button>
+        <button type="button" class="qn-icon-btn accent" id="floatWinBtn" title="开启 / 关闭独立悬浮小窗（跨页面随时记录）">悬浮窗</button>
+        <button type="button" class="qn-icon-btn" id="openBoardBtn" title="打开工作台继续编辑">工作台 ↗</button>
         <button type="button" class="qn-icon-btn" id="cfgBtn" title="工作台地址设置" aria-expanded="false">⚙</button>
       </div>
     </header>
@@ -31,6 +32,13 @@
     </div>
 
     <main class="qn-form">
+      <div class="qn-target-row">
+        <span class="qn-target-lbl">目标</span>
+        <select class="qn-target-sel" id="targetNoteSel" aria-label="选择目标笔记或新建笔记">
+          <option value="">+ 新建笔记（默认）</option>
+        </select>
+      </div>
+
       <input type="text" class="qn-title" id="noteTitle" placeholder="标题（可留空，自动命名）" autocomplete="off">
 
       <div class="qn-pills" role="toolbar" aria-label="快速插入">
@@ -58,7 +66,7 @@
     </footer>
 
     <section class="qn-recent" id="recentBox" hidden>
-      <div class="qn-recent-head">最近速记</div>
+      <div class="qn-recent-head">最近记录（点击可切换为追加目标）</div>
       <ul id="recentList"></ul>
     </section>
   </div>

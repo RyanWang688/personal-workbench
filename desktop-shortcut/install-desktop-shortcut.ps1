@@ -1,5 +1,5 @@
 ﻿param(
-  [string]$Url = 'https://ryanwang688.github.io/personal-workbench/?mode=quicknote#qn=new',
+  [string]$Url = 'https://ryanwang688.github.io/personal-workbench/?mode=quicknote',
   [string]$ShortcutName = "$([char]0x65B9)$([char]0x5BF8) $([char]0x00B7) $([char]0x5FEB)$([char]0x901F)$([char]0x7B14)$([char]0x8BB0).lnk"
 )
 

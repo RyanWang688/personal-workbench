@@ -9,8 +9,8 @@ import * as upTree from './upload-tree.js?v=1';
 import * as share from './share.js?v=2';
 import * as sk from './stickers.js?v=1';
 import * as rp from './rich-paste.js?v=1';
-import { createWelcomeNoteDoc, parseQuickNoteHash } from './notes-core.js?v=3';
-import { createNotesController } from './notes-ui.js?v=3';
+import { createWelcomeNoteDoc, parseQuickNoteHash } from './notes-core.js?v=4';
+import { createNotesController } from './notes-ui.js?v=5';
 
 const TRASH = 'trash';
 const BOARD = 'board';
@@ -11256,17 +11256,20 @@ async function openBatchRename(cards, contextTitle = '') {
   });
 }
 
+const IS_QUICKNOTE_APP = new URLSearchParams(location.search).get('mode') === 'quicknote';
 async function handleQuickNoteHash() {
   const payload = parseQuickNoteHash(location.hash);
   if (!payload) return false;
   history.replaceState(null, '', location.pathname + location.search);
   setView(NOTES);
-  const doc = await notesUI.createQuickNoteFromPayload(payload);
+  const res = await notesUI.createQuickNoteFromPayload(payload);
   render();
-  if (doc && payload.mode === 'create') toast(`已保存快捷笔记「${doc.title}」`);
+  if (res?.doc && payload.mode === 'create') {
+    toast(res.appended ? `已追加到笔记「${res.doc.title}」` : `已保存快捷笔记「${res.doc.title}」`);
+  }
   return true;
 }
-if (new URLSearchParams(location.search).get('mode') === 'quicknote') {
+if (IS_QUICKNOTE_APP) {
   document.body.classList.add('quicknote-app');
 }
 window.addEventListener('hashchange', () => { handleQuickNoteHash(); });
@@ -11278,8 +11281,10 @@ window.addEventListener('hashchange', () => { handleQuickNoteHash(); });
     await db.open();
     await load();
     await ensureDefaults();
+    if (IS_QUICKNOTE_APP && state.view !== NOTES) state.view = NOTES;
     render();
     await handleQuickNoteHash();
+    notesUI.restoreFloatIfOpen();
     const viewsEl = $('#views');
     if (viewsEl && typeof ResizeObserver === 'function') new ResizeObserver(() => syncViewPill()).observe(viewsEl);
     refreshStatus();
