@@ -13,10 +13,92 @@ const QN_ICONS = {
   grip: '<svg class="qn-grip-ico" viewBox="0 0 10 16" aria-hidden="true"><circle cx="3" cy="4" r="1"/><circle cx="7" cy="4" r="1"/><circle cx="3" cy="8" r="1"/><circle cx="7" cy="8" r="1"/><circle cx="3" cy="12" r="1"/><circle cx="7" cy="12" r="1"/></svg>',
   todo: '<svg class="qn-ico qn-todo-ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2.6"/><path d="M5.4 8.2 7.2 10l3.4-3.8"/></svg>',
   resize: '<svg class="qn-resize-ico" viewBox="0 0 12 12" aria-hidden="true"><path d="M10.5 4.5 4.5 10.5M10.5 8 8 10.5"/></svg>',
+  size: '<svg class="qn-ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M9.5 2.5v5.5H14"/></svg>',
+  pin: '<svg class="qn-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 2.5h5l-.8 3.6 2 2.1v1.3H8.6V14L8 14.5 7.4 14V9.5H4.3V8.2l2-2.1-.8-3.6z"/></svg>',
 };
 
+const SIZE_PRESETS = [
+  { id: 'sticky', label: '便签', w: 260, h: 240 },
+  { id: 'pocket', label: '口袋', w: 300, h: 340 },
+  { id: 'note', label: '随笔', w: 380, h: 480 },
+  { id: 'long', label: '长文', w: 480, h: 600 },
+];
+
+function openQuickSizePopover(anchorEl, { w, h, onChange }) {
+  document.querySelectorAll('.qn-doc-pop, .qn-size-pop').forEach((n) => n.remove());
+  let curW = Math.round(w / 10) * 10;
+  let curH = Math.round(h / 10) * 10;
+  curW = Math.max(240, Math.min(640, curW));
+  curH = Math.max(200, Math.min(760, curH));
+
+  const pop = document.createElement('div');
+  pop.className = 'ne-pop qn-size-pop';
+  pop.setAttribute('role', 'dialog');
+  pop.setAttribute('aria-label', '设置默认窗口尺寸');
+  const r = anchorEl.getBoundingClientRect();
+  pop.style.left = `${Math.max(8, Math.min(window.innerWidth - 252, r.right - 244))}px`;
+  pop.style.top = `${Math.min(window.innerHeight - 210, r.bottom + 6)}px`;
+  pop.innerHTML = `
+    <div class="qn-sz-head">
+      <span>默认尺寸</span>
+      <span class="qn-sz-val" id="qnSzVal">${curW} × ${curH}</span>
+    </div>
+    <div class="qn-sz-presets">
+      ${SIZE_PRESETS.map((p) => `<button type="button" class="qn-sz-pill${p.w === curW && p.h === curH ? ' on' : ''}" data-preset="${p.id}" data-w="${p.w}" data-h="${p.h}">${p.label}</button>`).join('')}
+    </div>
+    <label class="qn-sz-row">
+      <span>宽</span>
+      <input type="range" id="qnSzW" min="240" max="640" step="10" value="${curW}">
+      <span class="qn-sz-num" id="qnSzWNum">${curW}</span>
+    </label>
+    <label class="qn-sz-row">
+      <span>高</span>
+      <input type="range" id="qnSzH" min="200" max="760" step="10" value="${curH}">
+      <span class="qn-sz-num" id="qnSzHNum">${curH}</span>
+    </label>`;
+  document.body.appendChild(pop);
+
+  const syncUI = (nw, nh) => {
+    curW = nw;
+    curH = nh;
+    pop.querySelector('#qnSzVal').textContent = `${nw} × ${nh}`;
+    pop.querySelector('#qnSzW').value = String(nw);
+    pop.querySelector('#qnSzH').value = String(nh);
+    pop.querySelector('#qnSzWNum').textContent = String(nw);
+    pop.querySelector('#qnSzHNum').textContent = String(nh);
+    pop.querySelectorAll('[data-preset]').forEach((b) => {
+      b.classList.toggle('on', Number(b.dataset.w) === nw && Number(b.dataset.h) === nh);
+    });
+    onChange(nw, nh);
+  };
+
+  pop.addEventListener('click', (ev) => {
+    const pb = ev.target.closest('[data-preset]');
+    if (!pb) return;
+    syncUI(Number(pb.dataset.w), Number(pb.dataset.h));
+  });
+  pop.querySelector('#qnSzW')?.addEventListener('input', (ev) => {
+    syncUI(Number(ev.target.value), curH);
+  });
+  pop.querySelector('#qnSzH')?.addEventListener('input', (ev) => {
+    syncUI(curW, Number(ev.target.value));
+  });
+
+  const cleanup = () => {
+    pop.remove();
+    document.removeEventListener('pointerdown', onOut, true);
+    document.removeEventListener('keydown', onKey, true);
+  };
+  const onOut = (ev) => {
+    if (!pop.contains(ev.target) && !anchorEl.contains(ev.target)) cleanup();
+  };
+  const onKey = (ev) => { if (ev.key === 'Escape') cleanup(); };
+  document.addEventListener('pointerdown', onOut, true);
+  document.addEventListener('keydown', onKey, true);
+}
+
 function openQuickDocMenu(anchorEl, curDocId, items, onPick, escFn) {
-  document.querySelectorAll('.qn-doc-pop').forEach((n) => n.remove());
+  document.querySelectorAll('.qn-doc-pop, .qn-size-pop').forEach((n) => n.remove());
   const pop = document.createElement('div');
   pop.className = 'ne-pop qn-doc-pop';
   pop.setAttribute('role', 'listbox');
@@ -86,18 +168,19 @@ export function createNotesController(host) {
   let saveTimer = 0;
   let pendingDoc = null;
 
-  // Global floating quick-note window state (v:2 resets pre-pocket 440x500 defaults)
+  // Global floating quick-note window state (v:3 compact default 296x320 + pinned)
   const rawBox = host.ls.get('floatNoteBox', null);
-  const savedBox = rawBox?.v === 2 ? rawBox : null;
+  const savedBox = rawBox?.v === 3 ? rawBox : null;
   const floatState = {
     open: false,
     minimized: false,
+    pinned: host.ls.get('floatNotePinned', false) === true,
     docId: host.ls.get('floatNoteId', null),
     blocksLimit: BLOCK_BATCH,
     x: Number.isFinite(savedBox?.x) ? savedBox.x : null,
     y: Number.isFinite(savedBox?.y) ? savedBox.y : null,
-    w: Number.isFinite(savedBox?.w) ? Math.max(280, savedBox.w) : 340,
-    h: Number.isFinite(savedBox?.h) ? Math.max(240, savedBox.h) : 400,
+    w: Number.isFinite(savedBox?.w) ? Math.max(240, savedBox.w) : 296,
+    h: Number.isFinite(savedBox?.h) ? Math.max(200, savedBox.h) : 320,
   };
 
   let slashState = null; // { editorEl, doc, blockIndex, menuEl, idx }
@@ -1094,6 +1177,7 @@ export function createNotesController(host) {
       }
       const recentSwitch = [...docs()].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 60);
       const isQuickApp = document.body.classList.contains('quicknote-app');
+      const isPipMode = isQuickApp && new URLSearchParams(location.search).get('pip') === '1';
       const quickMetaText = (d) => {
         const st = nc.computeDocStats(d);
         return `${formatQuietTime(d.updatedAt)} · ${st.words} 词${st.todosTotal ? ` · 待办 ${st.todosDone}/${st.todosTotal}` : ''}`;
@@ -1111,6 +1195,8 @@ export function createNotesController(host) {
           </div>
           <div class="ne-top-acts qn-top-acts">
             <span class="ne-save-status qn-save-pill" id="neSaveStatus" aria-live="polite">已保存</span>
+            <button type="button" class="icon-btn qn-ibtn" id="neSizeBtn" title="调整默认窗口尺寸" aria-label="调整默认窗口尺寸">${QN_ICONS.size}</button>
+            ${isPipMode ? `<span class="qn-pip-badge" title="当前窗口已系统级置顶">已置顶</span>` : `<button type="button" class="icon-btn qn-ibtn" id="nePinTopBtn" title="系统级置顶悬浮（切换软件不消失）" aria-label="系统级置顶悬浮">${QN_ICONS.pin}</button>`}
             <button type="button" class="icon-btn qn-ibtn" id="neExpandAppBtn" title="展开完整工作台" aria-label="展开完整工作台">${QN_ICONS.expand}</button>
           </div>
         </header>
@@ -1328,6 +1414,42 @@ export function createNotesController(host) {
           e.stopPropagation();
           openQuickDocMenu(quickSwitchEl, doc.id, recentSwitch, (id) => selectDoc(id), host.esc);
         });
+        mainEl.querySelector('#neSizeBtn')?.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const saved = host.ls.get('quickNoteWinSize', null);
+          const curW = Number.isFinite(saved?.w) ? saved.w : (window.outerWidth > 180 ? window.outerWidth : 320);
+          const curH = Number.isFinite(saved?.h) ? saved.h : (window.outerHeight > 180 ? window.outerHeight : 400);
+          openQuickSizePopover(e.currentTarget, {
+            w: curW,
+            h: curH,
+            onChange: (nw, nh) => {
+              host.ls.set('quickNoteWinSize', { w: nw, h: nh });
+              try { window.resizeTo(nw, nh); } catch {}
+            },
+          });
+        });
+        mainEl.querySelector('#nePinTopBtn')?.addEventListener('click', async () => {
+          if (!('documentPictureInPicture' in window) || typeof window.documentPictureInPicture?.requestWindow !== 'function') {
+            host.toast('当前浏览器不支持系统级置顶小窗，请使用新版 Chrome / Edge', { error: true });
+            return;
+          }
+          const saved = host.ls.get('quickNoteWinSize', null);
+          const w = Number.isFinite(saved?.w) ? saved.w : 320;
+          const h = Number.isFinite(saved?.h) ? saved.h : 400;
+          try {
+            const pipWin = await window.documentPictureInPicture.requestWindow({ width: w, height: h });
+            pipWin.document.title = '方寸 · 置顶笔记本';
+            pipWin.document.body.style.cssText = 'margin:0;padding:0;overflow:hidden;height:100vh;width:100vw;';
+            const fr = pipWin.document.createElement('iframe');
+            fr.src = `${location.origin}${location.pathname}?mode=quicknote&pip=1`;
+            fr.style.cssText = 'border:0;width:100%;height:100%;display:block;';
+            fr.setAttribute('title', '方寸置顶笔记本');
+            pipWin.document.body.appendChild(fr);
+            host.toast('已开启系统级置顶悬浮窗');
+          } catch {
+            host.toast('开启系统级置顶失败，请重试', { error: true });
+          }
+        });
       } else {
         quickSwitchEl?.addEventListener('change', (e) => {
           if (e.target.value) selectDoc(e.target.value);
@@ -1495,8 +1617,8 @@ export function createNotesController(host) {
   }
 
   function clampFloatPos() {
-    floatState.w = Math.max(280, Math.min(window.innerWidth - 24, floatState.w));
-    floatState.h = Math.max(240, Math.min(window.innerHeight - 24, floatState.h));
+    floatState.w = Math.max(240, Math.min(window.innerWidth - 24, floatState.w));
+    floatState.h = Math.max(200, Math.min(window.innerHeight - 24, floatState.h));
     const maxX = Math.max(8, window.innerWidth - floatState.w - 12);
     const maxY = Math.max(8, window.innerHeight - floatState.h - 12);
     if (floatState.x == null || floatState.y == null) {
@@ -1539,6 +1661,7 @@ export function createNotesController(host) {
 
     win.hidden = false;
     win.classList.toggle('minimized', floatState.minimized);
+    win.classList.toggle('is-pinned', floatState.pinned);
     clampFloatPos();
 
     if (floatState.minimized) {
@@ -1550,11 +1673,18 @@ export function createNotesController(host) {
         <div class="fn-pill" id="fnRestore">
           <span>${host.esc(doc.icon || '📝')}</span>
           <b>${host.esc(doc.title)}</b>
-          <span class="fn-pill-tag">展开</span>
+          <span class="fn-pill-tag">${floatState.pinned ? '已固定' : '展开'}</span>
           <button type="button" class="fn-close-mini" id="fnClose" aria-label="关闭悬浮笔记">×</button>
         </div>`;
       win.querySelector('#fnRestore')?.addEventListener('click', (e) => {
         if (e.target.closest('#fnClose')) {
+          if (floatState.pinned) {
+            floatState.minimized = false;
+            host.ls.set('floatNoteMin', false);
+            renderFloat();
+            host.toast('悬浮窗已固定，取消图钉后可关闭');
+            return;
+          }
           floatState.open = false;
           host.ls.set('floatNoteOpen', false);
           renderFloat();
@@ -1582,6 +1712,8 @@ export function createNotesController(host) {
           <span class="qn-picker-lbl">${host.esc(doc.title)}</span>
           ${QN_ICONS.chevron}
         </button>
+        <button type="button" class="fn-hbtn" id="fnSizeBtn" title="调整默认尺寸" aria-label="调整默认尺寸">${QN_ICONS.size}</button>
+        <button type="button" class="fn-hbtn${floatState.pinned ? ' on' : ''}" id="fnPinBtn" aria-pressed="${floatState.pinned}" title="${floatState.pinned ? '已固定（点击取消固定）' : '固定悬浮窗（不消失）'}" aria-label="固定悬浮窗">${QN_ICONS.pin}</button>
         <button type="button" class="fn-hbtn" id="fnNewBtn" title="新建笔记" aria-label="新建笔记">${QN_ICONS.plus}</button>
         <button type="button" class="fn-hbtn" id="fnFullBtn" title="在完整笔记中打开" aria-label="在完整笔记中打开">${QN_ICONS.expand}</button>
         <button type="button" class="fn-hbtn" id="fnMinBtn" title="收起为浮标" aria-label="收起为浮标">${QN_ICONS.min}</button>
@@ -1625,6 +1757,37 @@ export function createNotesController(host) {
         renderFloat();
       }, host.esc);
     });
+    win.querySelector('#fnSizeBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openQuickSizePopover(e.currentTarget, {
+        w: floatState.w,
+        h: floatState.h,
+        onChange: (nw, nh) => {
+          floatState.w = nw;
+          floatState.h = nh;
+          clampFloatPos();
+          win.style.left = `${floatState.x}px`;
+          win.style.top = `${floatState.y}px`;
+          win.style.width = `${floatState.w}px`;
+          win.style.height = `${floatState.h}px`;
+          host.ls.set('floatNoteBox', { v: 3, x: floatState.x, y: floatState.y, w: floatState.w, h: floatState.h });
+        },
+      });
+    });
+    win.querySelector('#fnPinBtn')?.addEventListener('click', (e) => {
+      floatState.pinned = !floatState.pinned;
+      host.ls.set('floatNotePinned', floatState.pinned);
+      if (floatState.pinned) {
+        floatState.open = true;
+        host.ls.set('floatNoteOpen', true);
+      }
+      const btn = e.currentTarget;
+      btn.classList.toggle('on', floatState.pinned);
+      btn.setAttribute('aria-pressed', String(floatState.pinned));
+      btn.title = floatState.pinned ? '已固定（点击取消固定）' : '固定悬浮窗（不消失）';
+      win.classList.toggle('is-pinned', floatState.pinned);
+      host.toast(floatState.pinned ? '已固定悬浮窗（刷新与切换不消失）' : '已取消固定');
+    });
     win.querySelector('#fnNewBtn')?.addEventListener('click', () => createNewNote({ title: '随手笔记', openInFloat: true }));
     win.querySelector('#fnFullBtn')?.addEventListener('click', () => {
       activeId = doc.id;
@@ -1637,6 +1800,13 @@ export function createNotesController(host) {
       renderFloat();
     });
     win.querySelector('#fnCloseBtn')?.addEventListener('click', () => {
+      if (floatState.pinned) {
+        const pb = win.querySelector('#fnPinBtn');
+        pb?.classList.remove('pulse-pin');
+        requestAnimationFrame(() => pb?.classList.add('pulse-pin'));
+        host.toast('悬浮窗已固定，取消图钉后可关闭');
+        return;
+      }
       floatState.open = false;
       host.ls.set('floatNoteOpen', false);
       renderFloat();
@@ -1666,7 +1836,7 @@ export function createNotesController(host) {
       const up = () => {
         window.removeEventListener('pointermove', move);
         window.removeEventListener('pointerup', up);
-        host.ls.set('floatNoteBox', { v: 2, x: floatState.x, y: floatState.y, w: floatState.w, h: floatState.h });
+        host.ls.set('floatNoteBox', { v: 3, x: floatState.x, y: floatState.y, w: floatState.w, h: floatState.h });
       };
       window.addEventListener('pointermove', move);
       window.addEventListener('pointerup', up);
@@ -1678,15 +1848,15 @@ export function createNotesController(host) {
       e.preventDefault();
       const sx = e.clientX, sy = e.clientY, ow = floatState.w, oh = floatState.h;
       const move = (ev) => {
-        floatState.w = Math.max(280, Math.min(window.innerWidth - 24, ow + (ev.clientX - sx)));
-        floatState.h = Math.max(240, Math.min(window.innerHeight - 24, oh + (ev.clientY - sy)));
+        floatState.w = Math.max(240, Math.min(window.innerWidth - 24, ow + (ev.clientX - sx)));
+        floatState.h = Math.max(200, Math.min(window.innerHeight - 24, oh + (ev.clientY - sy)));
         win.style.width = `${floatState.w}px`;
         win.style.height = `${floatState.h}px`;
       };
       const up = () => {
         window.removeEventListener('pointermove', move);
         window.removeEventListener('pointerup', up);
-        host.ls.set('floatNoteBox', { v: 2, x: floatState.x, y: floatState.y, w: floatState.w, h: floatState.h });
+        host.ls.set('floatNoteBox', { v: 3, x: floatState.x, y: floatState.y, w: floatState.w, h: floatState.h });
       };
       window.addEventListener('pointermove', move);
       window.addEventListener('pointerup', up);
@@ -1707,6 +1877,13 @@ export function createNotesController(host) {
 
   function toggleFloat() {
     if (floatState.open && !floatState.minimized) {
+      if (floatState.pinned) {
+        const pb = document.querySelector('#fnPinBtn');
+        pb?.classList.remove('pulse-pin');
+        requestAnimationFrame(() => pb?.classList.add('pulse-pin'));
+        host.toast('悬浮窗已固定，取消图钉后可关闭');
+        return;
+      }
       floatState.open = false;
       host.ls.set('floatNoteOpen', false);
       renderFloat();
@@ -1716,9 +1893,11 @@ export function createNotesController(host) {
   }
 
   function restoreFloatIfOpen() {
-    if (host.ls.get('floatNoteOpen', false) === true && !document.body.classList.contains('quicknote-app')) {
+    const pinned = host.ls.get('floatNotePinned', false) === true;
+    floatState.pinned = pinned;
+    if ((host.ls.get('floatNoteOpen', false) === true || pinned) && !document.body.classList.contains('quicknote-app')) {
       floatState.open = true;
-      floatState.minimized = host.ls.get('floatNoteMin', false) === true;
+      floatState.minimized = !pinned && host.ls.get('floatNoteMin', false) === true;
       renderFloat();
     }
   }

@@ -43,6 +43,7 @@ const clipBadge = $('#clipBadge');
 const statusMsg = $('#statusMsg');
 const cfgPanel = $('#cfgPanel');
 const baseUrlInp = $('#baseUrlInp');
+const winSizeSel = $('#winSizeSel');
 const saveNoteBtn = $('#saveNoteBtn');
 
 let clipInfo = null;
@@ -145,12 +146,14 @@ async function toggleFloatWindow() {
     statusMsg.textContent = res?.open ? '已开启独立悬浮小窗 ✓' : '已收起独立悬浮小窗';
     return;
   }
-  window.open(`${targetBase}?mode=quicknote`, 'fangcun_float', 'width=540,height=700');
+  const [w, h] = (winSizeSel?.value || '320x400').split('x');
+  window.open(`${targetBase}?mode=quicknote`, 'fangcun_float', `width=${w || 320},height=${h || 400}`);
 }
 
 async function init() {
-  const { baseUrl, draft, recentNotes } = await storageGet(['baseUrl', 'draft', 'recentNotes']);
+  const { baseUrl, quickWinSize, draft, recentNotes } = await storageGet(['baseUrl', 'quickWinSize', 'draft', 'recentNotes']);
   baseUrlInp.value = baseUrl || DEFAULT_WORKBENCH_URL;
+  if (winSizeSel) winSizeSel.value = quickWinSize || '320x400';
   populateTargetSelect(recentNotes || [], draft?.targetTitle || '');
   if (draft) {
     noteTitle.value = draft.title || '';
@@ -174,9 +177,10 @@ $('#cfgBtn').addEventListener('click', () => {
 
 $('#saveCfgBtn').addEventListener('click', async () => {
   const val = baseUrlInp.value.trim() || DEFAULT_WORKBENCH_URL;
-  await storageSet({ baseUrl: val });
+  const quickWinSize = winSizeSel?.value || '320x400';
+  await storageSet({ baseUrl: val, quickWinSize });
   cfgPanel.hidden = true;
-  statusMsg.textContent = '工作台地址已保存 ✓';
+  statusMsg.textContent = '配置已保存 ✓';
   statusMsg.classList.add('ok');
 });
 

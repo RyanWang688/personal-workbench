@@ -36,11 +36,15 @@ async function toggleFloatWindow(baseUrl) {
       floatWindowId = null;
     }
   }
+  const { quickWinSize } = await chrome.storage.local.get(['quickWinSize']);
+  const [rawW, rawH] = String(quickWinSize || '320x400').split('x').map(Number);
+  const width = Number.isFinite(rawW) && rawW >= 240 ? rawW : 320;
+  const height = Number.isFinite(rawH) && rawH >= 200 ? rawH : 400;
   const win = await chrome.windows.create({
     url: `${cleanBase}?mode=quicknote`,
     type: 'popup',
-    width: 380,
-    height: 520,
+    width,
+    height,
   });
   floatWindowId = win?.id ?? null;
   return { open: true };

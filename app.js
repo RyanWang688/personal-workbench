@@ -10,7 +10,7 @@ import * as share from './share.js?v=2';
 import * as sk from './stickers.js?v=1';
 import * as rp from './rich-paste.js?v=1';
 import { createWelcomeNoteDoc, parseQuickNoteHash } from './notes-core.js?v=4';
-import { createNotesController } from './notes-ui.js?v=9';
+import { createNotesController } from './notes-ui.js?v=10';
 
 const TRASH = 'trash';
 const BOARD = 'board';
@@ -11271,6 +11271,17 @@ async function handleQuickNoteHash() {
 }
 if (IS_QUICKNOTE_APP) {
   document.body.classList.add('quicknote-app');
+  if (new URLSearchParams(location.search).get('pip') !== '1') {
+    const savedSz = ls.get('quickNoteWinSize', null);
+    if (savedSz && Number.isFinite(savedSz.w) && Number.isFinite(savedSz.h)) {
+      try {
+        window.resizeTo(
+          Math.max(240, Math.min(800, savedSz.w)),
+          Math.max(200, Math.min(900, savedSz.h)),
+        );
+      } catch {}
+    }
+  }
 }
 window.addEventListener('hashchange', () => { handleQuickNoteHash(); });
 
