@@ -182,6 +182,15 @@ export function createNotesController(host) {
     w: Number.isFinite(savedBox?.w) ? Math.max(240, savedBox.w) : 296,
     h: Number.isFinite(savedBox?.h) ? Math.max(200, savedBox.h) : 320,
   };
+  let quickNotePinned = host.ls.get('quickNotePinned', false) === true;
+  if (typeof window !== 'undefined') {
+    window.addEventListener('beforeunload', (e) => {
+      if (document.body.classList.contains('quicknote-app') && quickNotePinned) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    });
+  }
 
   let slashState = null; // { editorEl, doc, blockIndex, menuEl, idx }
   let linkPopState = null; // { editorEl, doc, blockIndex, popEl, idx, q }
@@ -1177,7 +1186,7 @@ export function createNotesController(host) {
       }
       const recentSwitch = [...docs()].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 60);
       const isQuickApp = document.body.classList.contains('quicknote-app');
-      const isPipMode = isQuickApp && new URLSearchParams(location.search).get('pip') === '1';
+      if (isQuickApp) document.body.classList.toggle('qn-pinned', quickNotePinned);
       const quickMetaText = (d) => {
         const st = nc.computeDocStats(d);
         return `${formatQuietTime(d.updatedAt)} · ${st.words} 词${st.todosTotal ? ` · 待办 ${st.todosDone}/${st.todosTotal}` : ''}`;
@@ -1196,7 +1205,7 @@ export function createNotesController(host) {
           <div class="ne-top-acts qn-top-acts">
             <span class="ne-save-status qn-save-pill" id="neSaveStatus" aria-live="polite">已保存</span>
             <button type="button" class="icon-btn qn-ibtn" id="neSizeBtn" title="调整默认窗口尺寸" aria-label="调整默认窗口尺寸">${QN_ICONS.size}</button>
-            ${isPipMode ? `<span class="qn-pip-badge" title="当前窗口已系统级置顶">已置顶</span>` : `<button type="button" class="icon-btn qn-ibtn" id="nePinTopBtn" title="系统级置顶悬浮（切换软件不消失）" aria-label="系统级置顶悬浮">${QN_ICONS.pin}</button>`}
+            <button type="button" class="icon-btn qn-ibtn${quickNotePinned ? ' on' : ''}" id="nePinTopBtn" aria-pressed="${quickNotePinned}" title="${quickNotePinned ? '已固定（防止误关，点击取消）' : '固定当前窗口（防止误关）'}" aria-label="固定当前窗口">${QN_ICONS.pin}</button>
             <button type="button" class="icon-btn qn-ibtn" id="neExpandAppBtn" title="展开完整工作台" aria-label="展开完整工作台">${QN_ICONS.expand}</button>
           </div>
         </header>
@@ -1428,27 +1437,15 @@ export function createNotesController(host) {
             },
           });
         });
-        mainEl.querySelector('#nePinTopBtn')?.addEventListener('click', async () => {
-          if (!('documentPictureInPicture' in window) || typeof window.documentPictureInPicture?.requestWindow !== 'function') {
-            host.toast('当前浏览器不支持系统级置顶小窗，请使用新版 Chrome / Edge', { error: true });
-            return;
-          }
-          const saved = host.ls.get('quickNoteWinSize', null);
-          const w = Number.isFinite(saved?.w) ? saved.w : 320;
-          const h = Number.isFinite(saved?.h) ? saved.h : 400;
-          try {
-            const pipWin = await window.documentPictureInPicture.requestWindow({ width: w, height: h });
-            pipWin.document.title = '方寸 · 置顶笔记本';
-            pipWin.document.body.style.cssText = 'margin:0;padding:0;overflow:hidden;height:100vh;width:100vw;';
-            const fr = pipWin.document.createElement('iframe');
-            fr.src = `${location.origin}${location.pathname}?mode=quicknote&pip=1`;
-            fr.style.cssText = 'border:0;width:100%;height:100%;display:block;';
-            fr.setAttribute('title', '方寸置顶笔记本');
-            pipWin.document.body.appendChild(fr);
-            host.toast('已开启系统级置顶悬浮窗');
-          } catch {
-            host.toast('开启系统级置顶失败，请重试', { error: true });
-          }
+        mainEl.querySelector('#nePinTopBtn')?.addEventListener('click', (e) => {
+          quickNotePinned = !quickNotePinned;
+          host.ls.set('quickNotePinned', quickNotePinned);
+          const btn = e.currentTarget;
+          btn.classList.toggle('on', quickNotePinned);
+          btn.setAttribute('aria-pressed', String(quickNotePinned));
+          btn.title = quickNotePinned ? '已固定（防止误关，点击取消）' : '固定当前窗口（防止误关）';
+          document.body.classList.toggle('qn-pinned', quickNotePinned);
+          host.toast(quickNotePinned ? '已固定当前窗口（防止误关）' : '已取消固定');
         });
       } else {
         quickSwitchEl?.addEventListener('change', (e) => {
