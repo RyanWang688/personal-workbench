@@ -10,7 +10,7 @@ import * as share from './share.js?v=2';
 import * as sk from './stickers.js?v=1';
 import * as rp from './rich-paste.js?v=1';
 import { createWelcomeNoteDoc, parseQuickNoteHash } from './notes-core.js?v=4';
-import { createNotesController } from './notes-ui.js?v=7';
+import { createNotesController } from './notes-ui.js?v=9';
 
 const TRASH = 'trash';
 const BOARD = 'board';

@@ -3,6 +3,64 @@ import * as nc from './notes-core.js?v=3';
 const PAGE_BATCH = 80;
 const BLOCK_BATCH = 120;
 
+const QN_ICONS = {
+  sidebar: '<svg class="qn-ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/></svg>',
+  plus: '<svg class="qn-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>',
+  expand: '<svg class="qn-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9"/></svg>',
+  min: '<svg class="qn-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5h9"/></svg>',
+  close: '<svg class="qn-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
+  chevron: '<svg class="qn-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.2 8 9.8l3.5-3.6"/></svg>',
+  grip: '<svg class="qn-grip-ico" viewBox="0 0 10 16" aria-hidden="true"><circle cx="3" cy="4" r="1"/><circle cx="7" cy="4" r="1"/><circle cx="3" cy="8" r="1"/><circle cx="7" cy="8" r="1"/><circle cx="3" cy="12" r="1"/><circle cx="7" cy="12" r="1"/></svg>',
+  todo: '<svg class="qn-ico qn-todo-ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2.6"/><path d="M5.4 8.2 7.2 10l3.4-3.8"/></svg>',
+  resize: '<svg class="qn-resize-ico" viewBox="0 0 12 12" aria-hidden="true"><path d="M10.5 4.5 4.5 10.5M10.5 8 8 10.5"/></svg>',
+};
+
+function openQuickDocMenu(anchorEl, curDocId, items, onPick, escFn) {
+  document.querySelectorAll('.qn-doc-pop').forEach((n) => n.remove());
+  const pop = document.createElement('div');
+  pop.className = 'ne-pop qn-doc-pop';
+  pop.setAttribute('role', 'listbox');
+  const r = anchorEl.getBoundingClientRect();
+  pop.style.left = `${Math.max(8, Math.min(window.innerWidth - 232, r.left))}px`;
+  pop.style.top = `${Math.min(window.innerHeight - 240, r.bottom + 6)}px`;
+  pop.innerHTML = items.map((d) => `
+    <button type="button" class="ne-slash-item${d.id === curDocId ? ' on' : ''}" role="option" aria-selected="${d.id === curDocId}" data-pick-doc="${escFn(d.id)}">
+      <span class="ne-slash-meta"><b>${escFn(d.title)}</b><small>${formatQuietTime(d.updatedAt)}</small></span>
+    </button>`).join('');
+  document.body.appendChild(pop);
+  const cleanup = () => {
+    pop.remove();
+    document.removeEventListener('pointerdown', onOut, true);
+    document.removeEventListener('keydown', onKey, true);
+  };
+  const onOut = (ev) => {
+    if (!pop.contains(ev.target) && !anchorEl.contains(ev.target)) cleanup();
+  };
+  const onKey = (ev) => { if (ev.key === 'Escape') cleanup(); };
+  document.addEventListener('pointerdown', onOut, true);
+  document.addEventListener('keydown', onKey, true);
+  pop.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-pick-doc]');
+    if (!btn) return;
+    const id = btn.dataset.pickDoc;
+    cleanup();
+    onPick(id);
+  });
+}
+
+function formatQuietTime(ts) {
+  const t = Number(ts);
+  if (!Number.isFinite(t) || t <= 0) return '今天';
+  const d = new Date(t);
+  const now = new Date();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()) {
+    return `${hh}:${mm}`;
+  }
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${hh}:${mm}`;
+}
+
 export function createNotesController(host) {
   let activeId = host.ls.get('activeNote', null);
   let viewMode = 'editor'; // 'editor' | 'graph'
@@ -85,7 +143,11 @@ export function createNotesController(host) {
   function setSaveStatus(saving) {
     const el = document.getElementById('neSaveStatus');
     if (!el) return;
-    el.textContent = saving ? '保存中…' : '已保存 ✓';
+    if (document.body.classList.contains('quicknote-app')) {
+      el.textContent = saving ? '保存中' : '已保存';
+    } else {
+      el.textContent = saving ? '保存中…' : '已保存 ✓';
+    }
     el.classList.toggle('saving', !!saving);
   }
 
@@ -1032,33 +1094,38 @@ export function createNotesController(host) {
       }
       const recentSwitch = [...docs()].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 60);
       const isQuickApp = document.body.classList.contains('quicknote-app');
-      const quickStats = isQuickApp ? nc.computeDocStats(doc) : null;
+      const quickMetaText = (d) => {
+        const st = nc.computeDocStats(d);
+        return `${formatQuietTime(d.updatedAt)} · ${st.words} 词${st.todosTotal ? ` · 待办 ${st.todosDone}/${st.todosTotal}` : ''}`;
+      };
 
       mainEl.innerHTML = isQuickApp ? `
         <header class="ne-topbar qn-topbar">
-          <div class="ne-top-left">
-            <button type="button" class="icon-btn${effSide() ? ' on' : ''}" id="neSideBtn" title="目录">◧</button>
-            <select class="ne-quick-switch" id="neQuickSwitch" aria-label="切换或选择笔记" title="切换已有笔记">
-              ${recentSwitch.map((d) => `<option value="${host.esc(d.id)}" ${d.id === doc.id ? 'selected' : ''}>${host.esc(d.title)}</option>`).join('')}
-            </select>
-            <button type="button" class="icon-btn" id="neQuickNewBtn" title="新建笔记">+</button>
+          <div class="ne-top-left qn-top-left">
+            <button type="button" class="icon-btn qn-ibtn${effSide() ? ' on' : ''}" id="neSideBtn" title="目录" aria-label="切换笔记目录">${QN_ICONS.sidebar}</button>
+            <button type="button" class="qn-picker-btn" id="neQuickSwitch" aria-haspopup="listbox" aria-label="切换或选择笔记" title="切换已有笔记">
+              <span class="qn-picker-lbl">${host.esc(doc.title)}</span>
+              ${QN_ICONS.chevron}
+            </button>
+            <button type="button" class="icon-btn qn-ibtn" id="neQuickNewBtn" title="新建笔记" aria-label="新建笔记">${QN_ICONS.plus}</button>
           </div>
-          <div class="ne-top-acts">
-            <span class="ne-save-status" id="neSaveStatus">✓</span>
-            <button type="button" class="icon-btn" id="neExpandAppBtn" title="展开完整工作台">⤢</button>
+          <div class="ne-top-acts qn-top-acts">
+            <span class="ne-save-status qn-save-pill" id="neSaveStatus" aria-live="polite">已保存</span>
+            <button type="button" class="icon-btn qn-ibtn" id="neExpandAppBtn" title="展开完整工作台" aria-label="展开完整工作台">${QN_ICONS.expand}</button>
           </div>
         </header>
         <div class="ne-scroll qn-scroll" id="neScroll">
           <article class="ne-doc qn-doc">
-            <div class="ne-doc-head">
-              <input type="text" class="ne-title-input" id="neTitleInput" value="${host.esc(doc.title)}" placeholder="笔记标题">
+            <div class="ne-doc-head qn-doc-head">
+              <input type="text" class="ne-title-input" id="neTitleInput" value="${host.esc(doc.title)}" placeholder="写个标题…">
             </div>
+            <div class="qn-title-rule" aria-hidden="true"></div>
             <div class="ne-blocks qn-blocks" id="neBlocks"></div>
           </article>
         </div>
         <footer class="qn-mini-foot">
-          <span class="qn-mini-meta" id="neMiniMeta">${quickStats.words} 词${quickStats.todosTotal ? ` · 待办 ${quickStats.todosDone}/${quickStats.todosTotal}` : ''}</span>
-          <button type="button" class="qn-todo-btn" id="neQuickTodoBtn" title="添加一条待办">+ 待办</button>
+          <span class="qn-mini-meta" id="neMiniMeta">${quickMetaText(doc)}</span>
+          <button type="button" class="qn-todo-btn" id="neQuickTodoBtn" title="添加一条待办">${QN_ICONS.todo}<span>待办</span></button>
         </footer>` : `
         <header class="ne-topbar">
           <div class="ne-top-left">
@@ -1116,8 +1183,7 @@ export function createNotesController(host) {
         if (!isQuickApp) return;
         const m = mainEl.querySelector('#neMiniMeta');
         if (!m) return;
-        const st = nc.computeDocStats(d);
-        m.textContent = `${st.words} 词${st.todosTotal ? ` · 待办 ${st.todosDone}/${st.todosTotal}` : ''}`;
+        m.textContent = quickMetaText(d);
       };
       const onMutate = (d, info = {}) => {
         if (isQuickApp) syncQuickMeta(d);
@@ -1155,6 +1221,8 @@ export function createNotesController(host) {
         if (rowTitle) rowTitle.textContent = doc.title;
         const crumbCur = container.querySelector('.ne-crumb.cur');
         if (crumbCur) crumbCur.textContent = `${doc.icon || '📝'} ${doc.title}`;
+        const quickLbl = mainEl.querySelector('#neQuickSwitch .qn-picker-lbl');
+        if (quickLbl) quickLbl.textContent = doc.title;
         persistDoc(doc);
       });
 
@@ -1254,9 +1322,17 @@ export function createNotesController(host) {
         mainEl.querySelector('#neSideBtn')?.classList.remove('on');
         mainEl.querySelector('#neOutlineBtn')?.classList.remove('on');
       });
-      mainEl.querySelector('#neQuickSwitch')?.addEventListener('change', (e) => {
-        if (e.target.value) selectDoc(e.target.value);
-      });
+      const quickSwitchEl = mainEl.querySelector('#neQuickSwitch');
+      if (isQuickApp) {
+        quickSwitchEl?.addEventListener('click', (e) => {
+          e.stopPropagation();
+          openQuickDocMenu(quickSwitchEl, doc.id, recentSwitch, (id) => selectDoc(id), host.esc);
+        });
+      } else {
+        quickSwitchEl?.addEventListener('change', (e) => {
+          if (e.target.value) selectDoc(e.target.value);
+        });
+      }
       mainEl.querySelector('#neQuickNewBtn')?.addEventListener('click', () => createNewNote({ title: '快速笔记', icon: '⚡' }));
       mainEl.querySelector('#neFloatOpenBtn')?.addEventListener('click', () => openFloat(doc.id));
       mainEl.querySelector('#neExportMdBtn')?.addEventListener('click', async () => {
@@ -1415,7 +1491,7 @@ export function createNotesController(host) {
     if (!win || !floatState.open || !doc) return;
     const stats = nc.computeDocStats(doc);
     const meta = win.querySelector('#fnMeta');
-    if (meta) meta.textContent = `${stats.words} 词${stats.todosTotal ? ` · 待办 ${stats.todosDone}/${stats.todosTotal}` : ''}`;
+    if (meta) meta.textContent = `${formatQuietTime(doc.updatedAt)} · ${stats.words} 词${stats.todosTotal ? ` · 待办 ${stats.todosDone}/${stats.todosTotal}` : ''}`;
   }
 
   function clampFloatPos() {
@@ -1501,23 +1577,25 @@ export function createNotesController(host) {
 
     win.innerHTML = `
       <div class="fn-head" id="fnDragBar">
-        <span class="fn-grip" aria-hidden="true">⋮⋮</span>
-        <select class="fn-doc-sel" id="fnDocSel" aria-label="切换笔记">
-          ${all.map((d) => `<option value="${host.esc(d.id)}" ${d.id === doc.id ? 'selected' : ''}>${host.esc(d.title)}</option>`).join('')}
-        </select>
-        <button type="button" class="fn-hbtn" id="fnNewBtn" title="新建笔记">+</button>
-        <button type="button" class="fn-hbtn" id="fnFullBtn" title="在完整笔记中打开">⤢</button>
-        <button type="button" class="fn-hbtn" id="fnMinBtn" title="收起为浮标">–</button>
-        <button type="button" class="fn-hbtn" id="fnCloseBtn" title="关闭悬浮笔记">×</button>
+        <span class="fn-grip" aria-hidden="true">${QN_ICONS.grip}</span>
+        <button type="button" class="qn-picker-btn fn-picker-btn" id="fnDocSel" aria-haspopup="listbox" aria-label="切换笔记" title="切换已有笔记">
+          <span class="qn-picker-lbl">${host.esc(doc.title)}</span>
+          ${QN_ICONS.chevron}
+        </button>
+        <button type="button" class="fn-hbtn" id="fnNewBtn" title="新建笔记" aria-label="新建笔记">${QN_ICONS.plus}</button>
+        <button type="button" class="fn-hbtn" id="fnFullBtn" title="在完整笔记中打开" aria-label="在完整笔记中打开">${QN_ICONS.expand}</button>
+        <button type="button" class="fn-hbtn" id="fnMinBtn" title="收起为浮标" aria-label="收起为浮标">${QN_ICONS.min}</button>
+        <button type="button" class="fn-hbtn" id="fnCloseBtn" title="关闭悬浮笔记" aria-label="关闭悬浮笔记">${QN_ICONS.close}</button>
       </div>
       <div class="fn-body" id="fnBody">
-        <input type="text" class="fn-title-inp" id="fnTitleInp" value="${host.esc(doc.title)}" placeholder="笔记标题">
+        <input type="text" class="fn-title-inp" id="fnTitleInp" value="${host.esc(doc.title)}" placeholder="写个标题…">
+        <div class="qn-title-rule" aria-hidden="true"></div>
         <div class="ne-blocks fn-blocks" id="fnBlocks"></div>
       </div>
       <div class="fn-foot">
-        <span id="fnMeta">${stats.words} 词${stats.todosTotal ? ` · 待办 ${stats.todosDone}/${stats.todosTotal}` : ''}</span>
-        <button type="button" class="qn-todo-btn" id="fnAddTodoBtn" title="添加一条待办">+ 待办</button>
-        <div class="fn-resize" id="fnResize" aria-hidden="true"></div>
+        <span class="qn-mini-meta" id="fnMeta">${formatQuietTime(doc.updatedAt)} · ${stats.words} 词${stats.todosTotal ? ` · 待办 ${stats.todosDone}/${stats.todosTotal}` : ''}</span>
+        <button type="button" class="qn-todo-btn" id="fnAddTodoBtn" title="添加一条待办">${QN_ICONS.todo}<span>待办</span></button>
+        <div class="fn-resize" id="fnResize" aria-hidden="true">${QN_ICONS.resize}</div>
       </div>`;
 
     const fnBlocks = win.querySelector('#fnBlocks');
@@ -1537,11 +1615,15 @@ export function createNotesController(host) {
     win.querySelector('#fnAddTodoBtn')?.addEventListener('click', () => {
       appendQuickTodo(fnBlocks, doc, floatState.blocksLimit, onFloatMutate, syncFloatHeaderAndMeta);
     });
-    win.querySelector('#fnDocSel')?.addEventListener('change', (e) => {
-      floatState.docId = e.target.value;
-      floatState.blocksLimit = BLOCK_BATCH;
-      host.ls.set('floatNoteId', floatState.docId);
-      renderFloat();
+    const fnSelBtn = win.querySelector('#fnDocSel');
+    fnSelBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openQuickDocMenu(fnSelBtn, doc.id, all, (id) => {
+        floatState.docId = id;
+        floatState.blocksLimit = BLOCK_BATCH;
+        host.ls.set('floatNoteId', floatState.docId);
+        renderFloat();
+      }, host.esc);
     });
     win.querySelector('#fnNewBtn')?.addEventListener('click', () => createNewNote({ title: '随手笔记', openInFloat: true }));
     win.querySelector('#fnFullBtn')?.addEventListener('click', () => {
@@ -1563,8 +1645,8 @@ export function createNotesController(host) {
     const fnTitle = win.querySelector('#fnTitleInp');
     fnTitle?.addEventListener('input', () => {
       doc.title = fnTitle.value.trim() || '无标题笔记';
-      const opt = win.querySelector(`#fnDocSel option[value="${CSS.escape(doc.id)}"]`);
-      if (opt) opt.textContent = doc.title;
+      const lbl = win.querySelector('#fnDocSel .qn-picker-lbl');
+      if (lbl) lbl.textContent = doc.title;
       persistDoc(doc);
     });
 
