@@ -39,8 +39,8 @@ async function toggleFloatWindow(baseUrl) {
   const win = await chrome.windows.create({
     url: `${cleanBase}?mode=quicknote`,
     type: 'popup',
-    width: 540,
-    height: 700,
+    width: 380,
+    height: 520,
   });
   floatWindowId = win?.id ?? null;
   return { open: true };

@@ -28,8 +28,9 @@ export function createNotesController(host) {
   let saveTimer = 0;
   let pendingDoc = null;
 
-  // Global floating quick-note window state
-  const savedBox = host.ls.get('floatNoteBox', null);
+  // Global floating quick-note window state (v:2 resets pre-pocket 440x500 defaults)
+  const rawBox = host.ls.get('floatNoteBox', null);
+  const savedBox = rawBox?.v === 2 ? rawBox : null;
   const floatState = {
     open: false,
     minimized: false,
@@ -37,8 +38,8 @@ export function createNotesController(host) {
     blocksLimit: BLOCK_BATCH,
     x: Number.isFinite(savedBox?.x) ? savedBox.x : null,
     y: Number.isFinite(savedBox?.y) ? savedBox.y : null,
-    w: Number.isFinite(savedBox?.w) ? Math.max(320, savedBox.w) : 440,
-    h: Number.isFinite(savedBox?.h) ? Math.max(280, savedBox.h) : 500,
+    w: Number.isFinite(savedBox?.w) ? Math.max(280, savedBox.w) : 340,
+    h: Number.isFinite(savedBox?.h) ? Math.max(240, savedBox.h) : 400,
   };
 
   let slashState = null; // { editorEl, doc, blockIndex, menuEl, idx }
@@ -328,11 +329,11 @@ export function createNotesController(host) {
   }
 
   // ---------- Block DOM builder & Shared Block Editor Engine ----------
-  function blockHTML(b, olNum) {
+  function blockHTML(b, olNum, { minimal = false } = {}) {
     const def = nc.BLOCK_MAP.get(b.t) || nc.BLOCK_TYPES[0];
     if (b.t === 'divider') {
       return `<div class="ne-block ne-b-divider" data-bid="${host.esc(b.id)}">
-        <div class="ne-gutter"><button type="button" class="ne-gbtn" data-blk-add title="在下方插入块">+</button><button type="button" class="ne-gbtn" data-blk-menu title="块操作">⋮⋮</button></div>
+        ${minimal ? '' : '<div class="ne-gutter"><button type="button" class="ne-gbtn" data-blk-add title="在下方插入块">+</button><button type="button" class="ne-gbtn" data-blk-menu title="块操作">⋮⋮</button></div>'}
         <hr class="ne-hr">
       </div>`;
     }
@@ -348,13 +349,16 @@ export function createNotesController(host) {
     }
     const content = b.text || '';
     const extraCls = b.t === 'todo' && b.done ? ' is-done' : '';
+    const ph = minimal && b.t === 'p' ? '记点什么…' : def.ph;
     return `<div class="ne-block ne-b-${b.t}${extraCls}" data-bid="${host.esc(b.id)}">
-      <div class="ne-gutter"><button type="button" class="ne-gbtn" data-blk-add title="在下方插入块">+</button><button type="button" class="ne-gbtn" data-blk-menu title="块操作">⋮⋮</button></div>
-      <div class="ne-b-inner">${lead}<div class="ne-ce" contenteditable="true" spellcheck="false" data-ph="${host.esc(def.ph)}">${nc.sanitizeInlineHtml(content)}</div></div>
+      ${minimal ? '' : '<div class="ne-gutter"><button type="button" class="ne-gbtn" data-blk-add title="在下方插入块">+</button><button type="button" class="ne-gbtn" data-blk-menu title="块操作">⋮⋮</button></div>'}
+      <div class="ne-b-inner">${lead}<div class="ne-ce" contenteditable="true" spellcheck="false" data-ph="${host.esc(ph)}">${nc.sanitizeInlineHtml(content)}</div></div>
     </div>`;
   }
 
-  function renderBlocksContainer(blocksEl, doc, limit, onAfterMutation) {
+  function renderBlocksContainer(blocksEl, doc, limit, onAfterMutation, opts = {}) {
+    const minimal = opts.minimal ?? blocksEl._minimal ?? false;
+    blocksEl._minimal = minimal;
     const blocks = doc.blocks || [];
     const cap = Math.min(blocks.length, limit);
     let olCounter = 1;
@@ -362,7 +366,7 @@ export function createNotesController(host) {
     for (let i = 0; i < cap; i++) {
       const b = blocks[i];
       if (b.t !== 'ol') olCounter = 1;
-      html += blockHTML(b, olCounter);
+      html += blockHTML(b, olCounter, { minimal });
       if (b.t === 'ol') olCounter++;
     }
     if (blocks.length > cap) {
@@ -371,6 +375,22 @@ export function createNotesController(host) {
     blocksEl.innerHTML = html;
     blocksEl._doc = doc;
     blocksEl._onMutate = onAfterMutation;
+  }
+
+  async function appendQuickTodo(blocksEl, doc, limit, onAfterMutation, onMeta) {
+    let nb;
+    if (doc.blocks.length === 1 && doc.blocks[0].t === 'p' && !(doc.blocks[0].text || '').trim()) {
+      doc.blocks[0].t = 'todo';
+      doc.blocks[0].done = false;
+      nb = doc.blocks[0];
+    } else {
+      nb = nc.createBlock('todo', '');
+      doc.blocks.push(nb);
+    }
+    renderBlocksContainer(blocksEl, doc, limit, onAfterMutation, { minimal: true });
+    focusCeAt(blocksEl.querySelector(`.ne-block[data-bid="${CSS.escape(nb.id)}"] .ne-ce`), false);
+    await persistDoc(doc, { immediate: true });
+    onMeta?.(doc);
   }
 
   function bindBlocksInteractions(container, { getDoc, getLimit, setLimit, onDocChanged, isFloat = false }) {
@@ -1011,8 +1031,35 @@ export function createNotesController(host) {
         cur = cur.parentId ? findDoc(cur.parentId) : null;
       }
       const recentSwitch = [...docs()].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 60);
+      const isQuickApp = document.body.classList.contains('quicknote-app');
+      const quickStats = isQuickApp ? nc.computeDocStats(doc) : null;
 
-      mainEl.innerHTML = `
+      mainEl.innerHTML = isQuickApp ? `
+        <header class="ne-topbar qn-topbar">
+          <div class="ne-top-left">
+            <button type="button" class="icon-btn${effSide() ? ' on' : ''}" id="neSideBtn" title="目录">◧</button>
+            <select class="ne-quick-switch" id="neQuickSwitch" aria-label="切换或选择笔记" title="切换已有笔记">
+              ${recentSwitch.map((d) => `<option value="${host.esc(d.id)}" ${d.id === doc.id ? 'selected' : ''}>${host.esc(d.title)}</option>`).join('')}
+            </select>
+            <button type="button" class="icon-btn" id="neQuickNewBtn" title="新建笔记">+</button>
+          </div>
+          <div class="ne-top-acts">
+            <span class="ne-save-status" id="neSaveStatus">✓</span>
+            <button type="button" class="icon-btn" id="neExpandAppBtn" title="展开完整工作台">⤢</button>
+          </div>
+        </header>
+        <div class="ne-scroll qn-scroll" id="neScroll">
+          <article class="ne-doc qn-doc">
+            <div class="ne-doc-head">
+              <input type="text" class="ne-title-input" id="neTitleInput" value="${host.esc(doc.title)}" placeholder="笔记标题">
+            </div>
+            <div class="ne-blocks qn-blocks" id="neBlocks"></div>
+          </article>
+        </div>
+        <footer class="qn-mini-foot">
+          <span class="qn-mini-meta" id="neMiniMeta">${quickStats.words} 词${quickStats.todosTotal ? ` · 待办 ${quickStats.todosDone}/${quickStats.todosTotal}` : ''}</span>
+          <button type="button" class="qn-todo-btn" id="neQuickTodoBtn" title="添加一条待办">+ 待办</button>
+        </footer>` : `
         <header class="ne-topbar">
           <div class="ne-top-left">
             <button type="button" class="icon-btn${effSide() ? ' on' : ''}" id="neSideBtn" title="收起 / 展开左侧目录">◧</button>
@@ -1027,11 +1074,10 @@ export function createNotesController(host) {
           </div>
           <div class="ne-top-acts">
             <span class="ne-save-status" id="neSaveStatus">已保存 ✓</span>
-            ${document.body.classList.contains('quicknote-app') ? `<button type="button" class="btn primary-soft" id="neExpandAppBtn" title="显示完整方寸工作台">完整工作台</button>` : ''}
             <button type="button" class="icon-btn" id="neFontBtn" title="切换阅读字号：小 / 舒适 / 大">A</button>
             <button type="button" class="icon-btn${wideDoc ? ' on' : ''}" id="neWidthBtn" title="切换页宽：标准阅读 / 宽屏视图">⇔</button>
             <button type="button" class="icon-btn${zenMode ? ' on' : ''}" id="neZenBtn" title="专注阅读模式：隐藏两侧栏">⛶</button>
-            ${document.body.classList.contains('quicknote-app') ? '' : `<button type="button" class="btn" id="neFloatOpenBtn" title="开关悬浮笔记窗口 (Alt+N)">悬浮窗</button>`}
+            <button type="button" class="btn" id="neFloatOpenBtn" title="开关悬浮笔记窗口 (Alt+N)">悬浮窗</button>
             <button type="button" class="btn" id="neExportMdBtn" title="导出 Markdown">导出 MD</button>
             <button type="button" class="icon-btn${effOutline() ? ' on' : ''}" id="neOutlineBtn" title="收起 / 展开右侧大纲与反向链接">☰</button>
           </div>
@@ -1066,13 +1112,24 @@ export function createNotesController(host) {
         </div>`;
 
       const blocksEl = mainEl.querySelector('#neBlocks');
+      const syncQuickMeta = (d) => {
+        if (!isQuickApp) return;
+        const m = mainEl.querySelector('#neMiniMeta');
+        if (!m) return;
+        const st = nc.computeDocStats(d);
+        m.textContent = `${st.words} 词${st.todosTotal ? ` · 待办 ${st.todosDone}/${st.todosTotal}` : ''}`;
+      };
       const onMutate = (d, info = {}) => {
-        renderOutlineAndLinks(container, d);
+        if (isQuickApp) syncQuickMeta(d);
+        else renderOutlineAndLinks(container, d);
         if (info.activeTyping !== 'float' && floatState.open && floatState.docId === d.id) {
           syncFloatHeaderAndMeta(d);
         }
       };
-      renderBlocksContainer(blocksEl, doc, blocksLimit, onMutate);
+      renderBlocksContainer(blocksEl, doc, blocksLimit, onMutate, { minimal: isQuickApp });
+      mainEl.querySelector('#neQuickTodoBtn')?.addEventListener('click', () => {
+        appendQuickTodo(blocksEl, doc, blocksLimit, onMutate, syncQuickMeta);
+      });
       bindBlocksInteractions(blocksEl, {
         getDoc: () => findDoc(activeId),
         getLimit: () => blocksLimit,
@@ -1362,6 +1419,8 @@ export function createNotesController(host) {
   }
 
   function clampFloatPos() {
+    floatState.w = Math.max(280, Math.min(window.innerWidth - 24, floatState.w));
+    floatState.h = Math.max(240, Math.min(window.innerHeight - 24, floatState.h));
     const maxX = Math.max(8, window.innerWidth - floatState.w - 12);
     const maxY = Math.max(8, window.innerHeight - floatState.h - 12);
     if (floatState.x == null || floatState.y == null) {
@@ -1376,6 +1435,17 @@ export function createNotesController(host) {
   function renderFloat() {
     const win = document.getElementById('floatNote');
     if (!win) return;
+    if (!win._resizeBound) {
+      win._resizeBound = true;
+      window.addEventListener('resize', () => {
+        if (!floatState.open || floatState.minimized) return;
+        clampFloatPos();
+        win.style.left = `${floatState.x}px`;
+        win.style.top = `${floatState.y}px`;
+        win.style.width = `${floatState.w}px`;
+        win.style.height = `${floatState.h}px`;
+      });
+    }
     const chip = document.getElementById('floatNoteChip');
     chip?.classList.toggle('on', floatState.open);
     chip?.setAttribute('aria-pressed', String(floatState.open));
@@ -1433,23 +1503,12 @@ export function createNotesController(host) {
       <div class="fn-head" id="fnDragBar">
         <span class="fn-grip" aria-hidden="true">⋮⋮</span>
         <select class="fn-doc-sel" id="fnDocSel" aria-label="切换笔记">
-          ${all.map((d) => `<option value="${host.esc(d.id)}" ${d.id === doc.id ? 'selected' : ''}>${host.esc(d.icon || '📝')} ${host.esc(d.title)}</option>`).join('')}
+          ${all.map((d) => `<option value="${host.esc(d.id)}" ${d.id === doc.id ? 'selected' : ''}>${host.esc(d.title)}</option>`).join('')}
         </select>
         <button type="button" class="fn-hbtn" id="fnNewBtn" title="新建笔记">+</button>
-        <button type="button" class="fn-hbtn" id="fnFullBtn" title="在主笔记页面中打开">⤢</button>
+        <button type="button" class="fn-hbtn" id="fnFullBtn" title="在完整笔记中打开">⤢</button>
         <button type="button" class="fn-hbtn" id="fnMinBtn" title="收起为浮标">–</button>
         <button type="button" class="fn-hbtn" id="fnCloseBtn" title="关闭悬浮笔记">×</button>
-      </div>
-      <div class="fn-fmt" id="fnFmt">
-        <button type="button" class="ne-fbtn" data-fn-blk="h2" title="插入二级标题">H2</button>
-        <button type="button" class="ne-fbtn" data-fn-blk="todo" title="插入待办">☑ 待办</button>
-        <button type="button" class="ne-fbtn" data-fn-blk="ul" title="插入列表">• 列表</button>
-        <button type="button" class="ne-fbtn" data-fn-blk="quote" title="插入引用">❝</button>
-        <span class="sep"></span>
-        <button type="button" class="ne-fbtn" data-inf="bold" title="加粗 (Ctrl+B)"><b>B</b></button>
-        <button type="button" class="ne-fbtn" data-inf="code" title="行内代码 (Ctrl+E)"><code>&lt;/&gt;</code></button>
-        <button type="button" class="ne-fbtn" data-inf="mark" title="高亮 (Ctrl+Shift+H)"><mark>H</mark></button>
-        <button type="button" class="ne-fbtn wide" data-in-link title="双链">[[</button>
       </div>
       <div class="fn-body" id="fnBody">
         <input type="text" class="fn-title-inp" id="fnTitleInp" value="${host.esc(doc.title)}" placeholder="笔记标题">
@@ -1457,7 +1516,7 @@ export function createNotesController(host) {
       </div>
       <div class="fn-foot">
         <span id="fnMeta">${stats.words} 词${stats.todosTotal ? ` · 待办 ${stats.todosDone}/${stats.todosTotal}` : ''}</span>
-        <span class="fn-hint">支持 / 指令 · [[ 双链 · 自动同步保存</span>
+        <button type="button" class="qn-todo-btn" id="fnAddTodoBtn" title="添加一条待办">+ 待办</button>
         <div class="fn-resize" id="fnResize" aria-hidden="true"></div>
       </div>`;
 
@@ -1466,7 +1525,7 @@ export function createNotesController(host) {
       syncFloatHeaderAndMeta(d);
       if (host.getActiveView() === 'notes' && activeId === d.id) refreshMainIfOpen();
     };
-    renderBlocksContainer(fnBlocks, doc, floatState.blocksLimit, onFloatMutate);
+    renderBlocksContainer(fnBlocks, doc, floatState.blocksLimit, onFloatMutate, { minimal: true });
     bindBlocksInteractions(fnBlocks, {
       getDoc: () => findDoc(floatState.docId),
       getLimit: () => floatState.blocksLimit,
@@ -1475,6 +1534,9 @@ export function createNotesController(host) {
       isFloat: true,
     });
 
+    win.querySelector('#fnAddTodoBtn')?.addEventListener('click', () => {
+      appendQuickTodo(fnBlocks, doc, floatState.blocksLimit, onFloatMutate, syncFloatHeaderAndMeta);
+    });
     win.querySelector('#fnDocSel')?.addEventListener('change', (e) => {
       floatState.docId = e.target.value;
       floatState.blocksLimit = BLOCK_BATCH;
@@ -1502,26 +1564,8 @@ export function createNotesController(host) {
     fnTitle?.addEventListener('input', () => {
       doc.title = fnTitle.value.trim() || '无标题笔记';
       const opt = win.querySelector(`#fnDocSel option[value="${CSS.escape(doc.id)}"]`);
-      if (opt) opt.textContent = `${doc.icon || '📝'} ${doc.title}`;
+      if (opt) opt.textContent = doc.title;
       persistDoc(doc);
-    });
-
-    const fnFmt = win.querySelector('#fnFmt');
-    fnFmt?.addEventListener('pointerdown', (e) => { if (e.target.closest('button')) e.preventDefault(); });
-    fnFmt?.addEventListener('click', async (e) => {
-      const inf = e.target.closest('[data-inf]');
-      if (inf) { applyInlineFormat(inf.dataset.inf, fnBlocks); return; }
-      if (e.target.closest('[data-in-link]')) { insertWikiTrigger(fnBlocks); return; }
-      const btBtn = e.target.closest('[data-fn-blk]');
-      if (btBtn) {
-        const t = btBtn.dataset.fnBlk;
-        const nb = nc.createBlock(t, '');
-        doc.blocks.push(nb);
-        renderBlocksContainer(fnBlocks, doc, floatState.blocksLimit, onFloatMutate);
-        focusCeAt(fnBlocks.querySelector(`.ne-block[data-bid="${CSS.escape(nb.id)}"] .ne-ce`), false);
-        await persistDoc(doc, { immediate: true });
-        syncFloatHeaderAndMeta(doc);
-      }
     });
 
     // Drag to move window
@@ -1540,7 +1584,7 @@ export function createNotesController(host) {
       const up = () => {
         window.removeEventListener('pointermove', move);
         window.removeEventListener('pointerup', up);
-        host.ls.set('floatNoteBox', { x: floatState.x, y: floatState.y, w: floatState.w, h: floatState.h });
+        host.ls.set('floatNoteBox', { v: 2, x: floatState.x, y: floatState.y, w: floatState.w, h: floatState.h });
       };
       window.addEventListener('pointermove', move);
       window.addEventListener('pointerup', up);
@@ -1552,15 +1596,15 @@ export function createNotesController(host) {
       e.preventDefault();
       const sx = e.clientX, sy = e.clientY, ow = floatState.w, oh = floatState.h;
       const move = (ev) => {
-        floatState.w = Math.max(320, Math.min(window.innerWidth - 24, ow + (ev.clientX - sx)));
-        floatState.h = Math.max(280, Math.min(window.innerHeight - 24, oh + (ev.clientY - sy)));
+        floatState.w = Math.max(280, Math.min(window.innerWidth - 24, ow + (ev.clientX - sx)));
+        floatState.h = Math.max(240, Math.min(window.innerHeight - 24, oh + (ev.clientY - sy)));
         win.style.width = `${floatState.w}px`;
         win.style.height = `${floatState.h}px`;
       };
       const up = () => {
         window.removeEventListener('pointermove', move);
         window.removeEventListener('pointerup', up);
-        host.ls.set('floatNoteBox', { x: floatState.x, y: floatState.y, w: floatState.w, h: floatState.h });
+        host.ls.set('floatNoteBox', { v: 2, x: floatState.x, y: floatState.y, w: floatState.w, h: floatState.h });
       };
       window.addEventListener('pointermove', move);
       window.addEventListener('pointerup', up);

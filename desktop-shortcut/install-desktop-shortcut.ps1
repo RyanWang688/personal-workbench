@@ -30,7 +30,7 @@ $lnkPath = Join-Path $desktop $ShortcutName
 $ws = New-Object -ComObject WScript.Shell
 $sc = $ws.CreateShortcut($tmpLnk)
 $sc.TargetPath = $browser
-$sc.Arguments = "--app=`"$Url`" --window-size=560,720"
+$sc.Arguments = "--app=`"$Url`" --window-size=380,520"
 $sc.WorkingDirectory = $repoRoot
 $sc.Description = 'Fangcun Quick Note Launcher'
 if (Test-Path $icoPath) {

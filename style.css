@@ -2745,7 +2745,7 @@ body.share-open { overflow: hidden; }
 .ne-top-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 200px; overflow: hidden; }
 .ne-top-left .icon-btn { width: 29px; height: 29px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); font-size: 14px; flex: none; }
 .ne-top-left .icon-btn.on { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
-.ne-quick-switch { height: 29px; min-width: 84px; max-width: 170px; flex: 0 1 170px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font-size: 12.5px; font-weight: 500; outline: none; }
+.ne-quick-switch { height: 29px; min-width: 84px; max-width: 170px; flex: 0 1 170px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font-size: 12.5px; font-weight: 500; outline: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ne-quick-switch:focus { border-color: var(--accent); }
 .ne-crumbs { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; font-size: 12.5px; color: var(--text-3); }
 .ne-crumb { border: 0; background: transparent; color: var(--text-2); padding: 3px 6px; border-radius: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 180px; font-size: 12.5px; }
@@ -2877,26 +2877,26 @@ body.share-open { overflow: hidden; }
 .notes-empty { margin: auto; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 32px; color: var(--text-2); }
 .notes-empty span { font-size: 36px; }
 
-/* 全局悬浮窗快捷笔记 */
-.float-note { position: fixed; z-index: 1600; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 12px 38px rgba(0, 0, 0, .28), 0 0 0 1px color-mix(in srgb, var(--border) 60%, transparent); overflow: hidden; animation: fade-up .2s var(--ease-spring-soft); }
+/* 全局悬浮窗快捷笔记（口袋笔记本风格） */
+.float-note { position: fixed; z-index: 1600; display: flex; flex-direction: column; background: var(--surface); border: 1px solid color-mix(in srgb, var(--border) 78%, transparent); border-radius: 14px; box-shadow: 0 14px 40px rgba(0, 0, 0, .28), 0 0 0 1px color-mix(in srgb, var(--border) 35%, transparent); overflow: hidden; animation: fade-up .2s var(--ease-spring-soft); }
 .float-note.minimized { border-radius: 999px; width: auto !important; height: auto !important; }
 .fn-pill { display: flex; align-items: center; gap: 7px; padding: 7px 12px; cursor: pointer; font-size: 13px; background: var(--surface); }
 .fn-pill b { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fn-pill-tag { font-size: 11px; color: var(--accent); background: var(--accent-soft); padding: 1px 6px; border-radius: 99px; }
 .fn-close-mini { border: 0; background: transparent; color: var(--text-3); font-size: 15px; line-height: 1; padding: 0 2px; }
 .fn-close-mini:hover { color: var(--danger); }
-.fn-head { display: flex; align-items: center; gap: 5px; padding: 8px 10px; background: var(--surface-2); border-bottom: 1px solid var(--border); cursor: move; user-select: none; }
-.fn-grip { color: var(--text-3); font-size: 12px; letter-spacing: -1px; padding: 0 2px; }
-.fn-doc-sel { flex: 1; min-width: 0; height: 26px; padding: 0 6px; border-radius: 7px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 12.5px; }
-.fn-hbtn { width: 24px; height: 24px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); font-size: 14px; display: grid; place-items: center; padding: 0; }
-.fn-hbtn:hover { background: var(--surface); color: var(--text); }
-.fn-fmt { display: flex; align-items: center; gap: 2px; padding: 4px 8px; border-bottom: 1px solid var(--border); background: var(--surface); flex-wrap: wrap; }
-.fn-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px 20px; display: flex; flex-direction: column; gap: 8px; }
-.fn-title-inp { border: 0; background: transparent; outline: none; font-size: 17px; font-weight: 700; color: var(--text); padding: 0 0 6px; border-bottom: 1px solid var(--border); }
-.fn-blocks { gap: 3px; }
-.fn-foot { position: relative; display: flex; align-items: center; justify-content: space-between; padding: 6px 20px 6px 12px; border-top: 1px solid var(--border); background: var(--surface-2); font-size: 11px; color: var(--text-3); }
-.fn-resize { position: absolute; right: 3px; bottom: 3px; width: 14px; height: 14px; cursor: nwse-resize; border-right: 2px solid var(--text-3); border-bottom: 2px solid var(--text-3); opacity: .55; border-bottom-right-radius: 3px; }
-.fn-resize:hover { opacity: 1; border-color: var(--accent); }
+.fn-head { display: flex; align-items: center; gap: 4px; padding: 7px 9px; background: transparent; border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent); cursor: move; user-select: none; }
+.fn-grip { color: var(--text-3); font-size: 11px; letter-spacing: -1px; padding: 0 2px; opacity: .55; }
+.fn-doc-sel { flex: 1; min-width: 0; height: 26px; padding: 0 6px; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--text-2); font-size: 12.5px; font-weight: 500; outline: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.fn-doc-sel:hover, .fn-doc-sel:focus { background: var(--surface-2); border-color: color-mix(in srgb, var(--border) 75%, transparent); color: var(--text); }
+.fn-hbtn { width: 24px; height: 24px; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); font-size: 13.5px; display: grid; place-items: center; padding: 0; flex: none; }
+.fn-hbtn:hover { background: var(--surface-2); color: var(--text); }
+.fn-body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 16px 20px; display: flex; flex-direction: column; gap: 8px; }
+.fn-title-inp { border: 0; background: transparent; outline: none; font-size: 17px; font-weight: 700; color: var(--text); padding: 0 0 8px; border-bottom: 1px dashed color-mix(in srgb, var(--border) 60%, transparent); letter-spacing: -.01em; }
+.fn-blocks { gap: 4px; }
+.fn-foot { position: relative; display: flex; align-items: center; justify-content: space-between; padding: 6px 20px 6px 14px; border-top: 1px solid color-mix(in srgb, var(--border) 50%, transparent); background: transparent; font-size: 11.5px; color: var(--text-3); }
+.fn-resize { position: absolute; right: 4px; bottom: 4px; width: 12px; height: 12px; cursor: nwse-resize; border-right: 1.5px solid var(--text-3); border-bottom: 1.5px solid var(--text-3); opacity: .4; border-bottom-right-radius: 2px; }
+.fn-resize:hover { opacity: .95; border-color: var(--accent); }
 
 /* UI/UX 阅读体验与交互强化 */
 .notes-view.zen-mode .notes-side,
@@ -2926,20 +2926,49 @@ body.quicknote-app .notes-view:not(.side-collapsed) .notes-side {
 body.quicknote-app .notes-view:not(.outline-collapsed) .notes-outline {
   display: flex; position: absolute; right: 0; top: 0; bottom: 0; z-index: 35; width: min(240px, 78vw); box-shadow: var(--shadow-lg);
 }
-.notes-view.is-compact .ne-scroll,
-body.quicknote-app .ne-scroll { padding: 18px 16px 48px; }
-.notes-view.is-compact .ne-topbar,
-body.quicknote-app .ne-topbar { padding: 7px 10px; gap: 6px; }
-.notes-view.is-compact .ne-fmtbar,
-body.quicknote-app .ne-fmtbar { padding: 5px 10px; flex-wrap: nowrap; overflow-x: auto; }
+.notes-view.is-compact .ne-scroll { padding: 18px 16px 48px; }
+.notes-view.is-compact .ne-topbar { padding: 7px 10px; gap: 6px; }
+.notes-view.is-compact .ne-fmtbar { padding: 5px 10px; flex-wrap: nowrap; overflow-x: auto; }
 .notes-view.is-compact .ne-crumbs,
-body.quicknote-app .ne-crumbs,
-.notes-view.is-compact .ne-save-status,
-body.quicknote-app .ne-save-status { display: none; }
+.notes-view.is-compact .ne-save-status { display: none; }
 @media (max-width: 1340px) { .ne-crumbs { display: none; } }
-.notes-view.is-compact .ne-title-input,
-body.quicknote-app .ne-title-input { font-size: 23px; }
+.notes-view.is-compact .ne-title-input { font-size: 23px; }
 @media (max-width: 720px) {
   .ne-top-acts .btn { padding: 0 8px; font-size: 12px; }
   .ne-quick-switch { max-width: 140px; }
 }
+
+/* 极简口袋笔记本模式（独立小窗 & 悬浮窗共享纸感与克制排版） */
+body.quicknote-app { background: var(--surface); }
+body.quicknote-app .notes-view { background: var(--surface); }
+body.quicknote-app .notes-main { background: var(--surface); }
+.qn-topbar { padding: 8px 12px; background: transparent; border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent); gap: 6px; flex-wrap: nowrap; }
+.qn-topbar .icon-btn { width: 26px; height: 26px; border-color: transparent; background: transparent; color: var(--text-3); border-radius: 7px; font-size: 13.5px; }
+.qn-topbar .icon-btn:hover, .qn-topbar .icon-btn.on { background: var(--surface-2); color: var(--text); border-color: transparent; }
+.qn-topbar .ne-quick-switch { height: 26px; min-width: 72px; max-width: 190px; padding: 0 6px; border-color: transparent; background: transparent; font-size: 13px; color: var(--text-2); border-radius: 6px; }
+.qn-topbar .ne-quick-switch:hover, .qn-topbar .ne-quick-switch:focus { background: var(--surface-2); color: var(--text); border-color: color-mix(in srgb, var(--border) 70%, transparent); }
+body.quicknote-app .ne-save-status { font-size: 11px; color: var(--text-3); opacity: .7; padding: 0 4px; }
+.qn-scroll { padding: 16px 20px 28px; }
+.qn-doc { width: 100%; max-width: 560px; gap: 10px; }
+.qn-doc .ne-doc-head { padding-bottom: 8px; border-bottom: 1px dashed color-mix(in srgb, var(--border) 55%, transparent); }
+.qn-doc .ne-title-input { font-size: 19px; font-weight: 700; line-height: 1.35; letter-spacing: -.01em; }
+.qn-mini-foot { display: flex; align-items: center; justify-content: space-between; padding: 7px 14px; border-top: 1px solid color-mix(in srgb, var(--border) 48%, transparent); background: transparent; flex: none; }
+.qn-mini-meta { font-size: 11.5px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.qn-todo-btn { height: 24px; padding: 0 8px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--text-3); font-size: 12px; cursor: pointer; transition: background .12s, color .12s, border-color .12s; }
+.qn-todo-btn:hover { background: var(--surface-2); border-color: color-mix(in srgb, var(--border) 70%, transparent); color: var(--text); }
+.float-note .ne-gutter,
+body.quicknote-app .ne-gutter { display: none !important; }
+.float-note .ne-block,
+body.quicknote-app .ne-block { padding: 2px 2px; gap: 0; }
+.float-note .ne-block:hover,
+.float-note .ne-block:focus-within,
+body.quicknote-app .ne-block:hover,
+body.quicknote-app .ne-block:focus-within { background: transparent; box-shadow: none; }
+.float-note .ne-ce,
+body.quicknote-app .ne-ce { font-size: 14px; line-height: 1.72; min-height: 23px; }
+body.quicknote-app .ne-b-h1 .ne-ce,
+.float-note .ne-b-h1 .ne-ce { font-size: 18px !important; margin-top: 8px; }
+body.quicknote-app .ne-b-h2 .ne-ce,
+.float-note .ne-b-h2 .ne-ce { font-size: 16px !important; margin-top: 6px; }
+body.quicknote-app .ne-b-h3 .ne-ce,
+.float-note .ne-b-h3 .ne-ce { font-size: 14.5px !important; margin-top: 4px; }
