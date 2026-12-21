@@ -46,9 +46,9 @@ async function tx(stores, mode, fn, { relaxed = false } = {}) {
 }
 
 export const getAll = (store) => tx([store], 'readonly', (t) => wrap(t.objectStore(store).getAll()));
-export const put = (store, value) => tx([store], 'readwrite', (t) => { t.objectStore(store).put(value); }, { relaxed: true });
-export const putMany = (store, values) => tx([store], 'readwrite', (t) => { const s = t.objectStore(store); values.forEach((v) => s.put(v)); }, { relaxed: true });
-export const del = (store, key) => tx([store], 'readwrite', (t) => { t.objectStore(store).delete(key); }, { relaxed: true });
+export const put = (store, value) => tx([store], 'readwrite', (t) => { t.objectStore(store).put(value); }, { relaxed: true }).then((r) => { if (store === 'columns' || store === 'cards') scheduleAutoSnapshot(); return r; });
+export const putMany = (store, values) => tx([store], 'readwrite', (t) => { const s = t.objectStore(store); values.forEach((v) => s.put(v)); }, { relaxed: true }).then((r) => { if (values?.length && (store === 'columns' || store === 'cards')) scheduleAutoSnapshot(); return r; });
+export const del = (store, key) => tx([store], 'readwrite', (t) => { t.objectStore(store).delete(key); }, { relaxed: true }).then((r) => { if (store === 'columns' || store === 'cards') scheduleAutoSnapshot(); return r; });
 
 const getRec = (id) => tx(['blobs'], 'readonly', (t) => wrap(t.objectStore('blobs').get(id)));
 
@@ -167,7 +167,135 @@ export async function relinkExternalFiles(items, makeCard, onProgress) {
     created.push(...cards);
     onProgress?.(Math.min(i + slice.length, items.length), items.length);
   }
+  scheduleAutoSnapshot();
   return created;
+}
+
+// ---------- 自动覆写式轻量元数据快照（单一固定文件，永不膨胀磁盘） ----------
+// 仅保存结构/笔记/画布/卡片与外部文件引用，真实大文件仍只在「工作台文件/」存一份。
+export const STATE_FILE = 'fangcun-state.json';
+let snapTimer = 0;
+let snapInFlight = false;
+let snapQueued = false;
+let snapLastInfo = { at: 0, bytes: 0, error: null };
+let onSnapStatus = null;
+
+export function setSnapshotListener(fn) { onSnapStatus = fn; }
+export function getSnapshotInfo() { return snapLastInfo; }
+
+export function scheduleAutoSnapshot(delay = 2500) {
+  if (typeof window === 'undefined' || !window.showDirectoryPicker) return;
+  if (snapTimer) clearTimeout(snapTimer);
+  snapTimer = setTimeout(() => {
+    snapTimer = 0;
+    flushAutoSnapshot().catch(() => {});
+  }, delay);
+}
+
+export async function flushAutoSnapshot({ force = false } = {}) {
+  if (snapTimer) { clearTimeout(snapTimer); snapTimer = 0; }
+  if (snapInFlight) { snapQueued = true; return null; }
+  if ((await storageMode()) !== 'folder') return null;
+  const dir = await getDir();
+  if (!dir) return null;
+  if (!force && (await dirPermission()) !== 'granted') return null;
+
+  snapInFlight = true;
+  try {
+    const [columns, cards, allBlobs, categories, workCategories] = await Promise.all([
+      getAll('columns'),
+      getAll('cards'),
+      getAll('blobs'),
+      getMeta('categories', []),
+      getMeta('workCategories', []),
+    ]);
+    // 只保存轻量的外部文件引用指针（~100B/条），绝不复制大文件本身
+    const blobRefs = [];
+    for (const b of allBlobs) {
+      if (b?.ext) blobRefs.push({ id: b.id, ext: b.ext, type: b.type || '', size: b.size || 0 });
+    }
+    const payload = {
+      app: 'personal-workbench',
+      version: 1,
+      updatedAt: Date.now(),
+      columns,
+      cards,
+      blobRefs,
+      meta: { categories, workCategories },
+    };
+    const json = JSON.stringify(payload);
+    const bytes = new Blob([json]).size;
+    // Chrome File System Access API 的 createWritable() 会写入临时交换文件并在 close() 时原子替换同一文件名
+    const fh = await dir.getFileHandle(STATE_FILE, { create: true });
+    const w = await fh.createWritable();
+    try {
+      await w.write(json);
+      await w.close();
+    } catch (e) {
+      await w.abort?.().catch(() => {});
+      throw e;
+    }
+    snapLastInfo = { at: payload.updatedAt, bytes, error: null };
+    onSnapStatus?.(snapLastInfo);
+    return snapLastInfo;
+  } catch (e) {
+    snapLastInfo = { ...snapLastInfo, error: e?.message || String(e) };
+    onSnapStatus?.(snapLastInfo);
+    return null;
+  } finally {
+    snapInFlight = false;
+    if (snapQueued) {
+      snapQueued = false;
+      scheduleAutoSnapshot(800);
+    }
+  }
+}
+
+export async function readAutoSnapshot(dirHandle = null) {
+  const dir = dirHandle || await getDir();
+  if (!dir) return null;
+  try {
+    const fh = await dir.getFileHandle(STATE_FILE);
+    const f = await fh.getFile();
+    const data = JSON.parse(await f.text());
+    if (data?.app !== 'personal-workbench' || !Array.isArray(data.columns) || !Array.isArray(data.cards)) return null;
+    return { ...data, bytes: f.size };
+  } catch {
+    return null;
+  }
+}
+
+export async function applyAutoSnapshot(data) {
+  if (!data || data.app !== 'personal-workbench') throw new Error('快照文件格式无效');
+  const cols = data.columns || [];
+  const cards = data.cards || [];
+  const refs = data.blobRefs || [];
+  await tx(['columns', 'cards', 'blobs'], 'readwrite', (t) => {
+    const colStore = t.objectStore('columns');
+    const cardStore = t.objectStore('cards');
+    const blobStore = t.objectStore('blobs');
+    for (const c of cols) colStore.put(c);
+    for (const c of cards) cardStore.put(c);
+    for (const r of refs) {
+      if (r?.id && r?.ext) blobStore.put({ id: r.id, ext: r.ext, type: r.type || '', size: r.size || 0 });
+    }
+  }, { relaxed: true });
+  for (const key of ['categories', 'workCategories']) {
+    const add = data.meta?.[key];
+    if (Array.isArray(add) && add.length) {
+      const cur = await getMeta(key, []);
+      await setMeta(key, [...new Set([...(cur || []), ...add])]);
+    }
+  }
+  snapLastInfo = { at: data.updatedAt || Date.now(), bytes: data.bytes || 0, error: null };
+  onSnapStatus?.(snapLastInfo);
+  return { columns: cols.length, cards: cards.length, refs: refs.length };
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden' && snapTimer) flushAutoSnapshot().catch(() => {});
+  });
 }
 
 /** 批量读取文件内容：合并 IndexedDB 查询并对文件夹读取做有界并发 */
@@ -481,7 +609,10 @@ export async function getMeta(key, fallback = null) {
 }
 export const setMeta = (key, value) => {
   if (key === 'storageMode') modeCache = undefined;
-  return put('meta', { key, value });
+  return put('meta', { key, value }).then((r) => {
+    if (key === 'categories' || key === 'workCategories') scheduleAutoSnapshot();
+    return r;
+  });
 };
 
 export async function loadSnapshot() {

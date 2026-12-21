@@ -1,4 +1,4 @@
-import * as db from './db.js?v=9';
+import * as db from './db.js?v=10';
 import * as pv from './preview.js?v=7';
 import * as collab from './collab.js?v=8';
 import * as rn from './rename.js?v=1';
@@ -7431,6 +7431,10 @@ async function storagePanelHTML() {
   const mode = await db.storageMode();
   const dir = await db.getDir();
   const perm = mode === 'folder' ? await db.dirPermission() : 'none';
+  const snap = db.getSnapshotInfo();
+  const snapLine = snap.at
+    ? `自动快照：已同步 ${ago(snap.at)}（${fmtSize(snap.bytes || 0)} · 覆盖写入单一文件 ${db.STATE_FILE}，不会重复占用空间）`
+    : (perm === 'granted' ? `自动快照：已开启（改动后自动覆盖写入单一文件 ${db.STATE_FILE}，不会重复占用空间）` : `自动快照：授权后自动覆盖写入 ${db.STATE_FILE}，不会重复占用空间`);
   const pct = quota ? Math.min(100, (used / quota) * 100) : 0;
   const supported = db.folderSupported();
   return `<h3>存储与容量</h3>
@@ -7445,7 +7449,8 @@ async function storagePanelHTML() {
       <div class="stor-head"><b>电脑文件夹（扩容）</b>${mode === 'folder' ? '<span class="tag">当前使用</span>' : ''}</div>
       ${mode === 'folder' ? `
         <div class="stor-meta">文件夹「${esc(dir?.name)}」/${db.FOLDER_SUB} · ${st.extCount} 个文件，${fmtSize(st.extBytes)} · ${perm === 'granted' ? '已授权' : '<b class="warn-text">需要授权</b>'}</div>
-        <p class="stor-note">新加入的文件直接写进这个文件夹，容量 = 这块硬盘的剩余空间；在资源管理器里也能看到这些文件。请不要手动改名或删除「${db.FOLDER_SUB}」里的文件。</p>
+        <div class="stor-meta">${esc(snapLine)}</div>
+        <p class="stor-note">文件和元数据都保存在这个文件夹里：大文件只存一份，笔记/画布/分类自动覆写到同一个轻量 JSON 文件，清缓存后重新选此文件夹即可完整找回，不用手动管理。</p>
         <div class="stor-act">
           ${perm === 'granted' ? '' : '<button type="button" class="btn primary" data-st="grant">授权访问</button>'}
           ${perm === 'granted' ? '<button type="button" class="btn" data-st="relink">从文件夹找回未收录文件</button>' : ''}
@@ -7454,10 +7459,10 @@ async function storagePanelHTML() {
           <button type="button" class="btn ghost" data-st="stop">停止使用（搬回浏览器）</button>
         </div>`
       : `
-        <p class="stor-note">选一个硬盘空间充足的文件夹（比如 D 盘），之后加入的文件直接存到那里，不再占用浏览器空间，容量就是整块硬盘的剩余空间。也可以把现有文件一起迁移过去。</p>
+        <p class="stor-note">选一个硬盘空间充足的文件夹（比如 D 盘），之后文件和笔记/画布/分类都会自动保存进去：大文件只存一份，元数据只覆写同一个轻量文件（不重复占空间），无需手动备份。</p>
         ${supported ? '<button type="button" class="btn primary" data-st="pick">选择文件夹，扩容</button>' : '<p class="stor-note warn-text">当前浏览器不支持，请用电脑版 Chrome 或 Edge 打开。</p>'}`}
     </div>
-    <p class="stor-note">无论存在哪里，都建议定期点「备份」导出 .wbk 文件，防止误删或换电脑时丢失。</p>
+    <p class="stor-note">${mode === 'folder' ? '自动快照只包含结构与文字（不含大文件），每次覆盖写入同一文件，磁盘占用恒定极小。' : '建议开启「电脑文件夹」，以后无需再手动点备份，清缓存也能一键完整找回。'}</p>
     <div class="modal-actions"><button type="button" class="btn" data-st="close">关闭</button></div>`;
 }
 async function storageInfo() {
@@ -7474,7 +7479,7 @@ async function storageInfo() {
     const act = b.dataset.st;
     if (act === 'close') return close();
     if (act === 'persist') { await requestPersist(); return paint(); }
-    if (act === 'grant') { await db.dirPermission(true); refreshStatus(); queueThumbs(); return paint(); }
+    if (act === 'grant') { await db.dirPermission(true); await db.flushAutoSnapshot(); refreshStatus(); queueThumbs(); return paint(); }
     if (act === 'pick') { close(); return pickStorageFolder(); }
     if (act === 'relink') { close(); return relinkFromFolder(); }
     if (act === 'migrate') { close(); return migrateFolder(); }
@@ -7490,13 +7495,37 @@ async function pickStorageFolder() {
   await db.setDir(h);
   await db.setMeta('storageMode', 'folder');
   refreshStatus();
-  toast(`以后加入的文件会存到「${h.name}/${db.FOLDER_SUB}」`);
+  toast(`已开启自动保存至「${h.name}」（单一快照覆写，不占额外空间）`);
+  let restoredFromSnap = false;
+  try {
+    const snap = await db.readAutoSnapshot(h);
+    if (snap && (snap.cards.length || snap.columns.length)) {
+      const when = snap.updatedAt ? new Date(snap.updatedAt).toLocaleString('zh-CN') : '最近';
+      const noteCnt = snap.columns.filter((c) => c.kind === 'note-doc').length;
+      const canvasCnt = snap.columns.filter((c) => c.kind === 'canvas').length;
+      const ok = await confirmBox({
+        title: '检测到本地自动快照，是否完整恢复？',
+        body: `快照时间：${when}（${fmtSize(snap.bytes || 0)}），含 ${snap.cards.length} 张卡片、${noteCnt} 篇笔记、${canvasCnt} 个画布与 ${snap.blobRefs?.length || 0} 个文件引用。将直接恢复全部结构并零拷贝关联原文件。`,
+        ok: '完整恢复',
+      });
+      if (ok) {
+        await db.applyAutoSnapshot(snap);
+        await load();
+        refreshStatus();
+        render();
+        queueThumbs();
+        restoredFromSnap = true;
+        toast(`已从本地快照完整恢复 ${snap.cards.length} 张卡片与 ${noteCnt} 篇笔记`);
+      }
+    }
+  } catch {}
   const st = await db.storageStats();
   if (st.idbCount && await confirmBox({ title: `把浏览器里现有的 ${st.idbCount} 个文件（${fmtSize(st.idbBytes)}）也移过去？`, body: '每个文件写入文件夹并核对大小无误后，才会从浏览器里删除，释放浏览器空间。', ok: '开始迁移' })) await migrateFolder();
   try {
     const scan = await db.scanExternalFolder();
     if (scan.unlinked.length) await relinkFromFolder(scan);
   } catch {}
+  if (!restoredFromSnap) db.flushAutoSnapshot().catch(() => {});
 }
 function inferExtCategory(name = '') {
   const dot = name.lastIndexOf('.');
