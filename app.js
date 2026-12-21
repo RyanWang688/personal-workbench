@@ -9010,6 +9010,7 @@ document.addEventListener('click', async (e) => {
     case 'restore': return $('#restoreInput').click();
     case 'storage-info': await ensureAccess(); return storageInfo();
     case 'team-panel': return openTeamPanel();
+    case 'team-invite': return openTeamPanel({ focusInvite: true });
     case 'download': return download(btn.dataset.id);
     case 'close-viewer': return closeViewer();
     case 'zoom-in': return zoomAt(1.25, null, null, true);
@@ -11601,21 +11602,38 @@ const teamState = {
   repainter: null,
 };
 
+function renderAvatarInner(userOrProfile) {
+  const photo = userOrProfile?.photoURL || '';
+  const name = (userOrProfile?.displayName || userOrProfile?.email || 'U').trim();
+  const initial = (name[0] || 'U').toUpperCase();
+  if (photo && /^https?:\/\//i.test(photo)) {
+    return `<img src="${esc(photo)}" alt="" referrerpolicy="no-referrer">`;
+  }
+  return esc(initial);
+}
+
+const GOOGLE_G_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.4H12v4.5h6.5c-.3 1.5-1.1 2.7-2.4 3.5v2.9h3.9c2.2-2.1 3.5-5.1 3.5-8.5z"/><path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-2.9c-1.1.7-2.5 1.2-4.1 1.2-3.1 0-5.8-2.1-6.7-5H1.3v3.1C3.3 21.4 7.3 24 12 24z"/><path fill="#FBBC05" d="M5.3 14.4c-.2-.7-.4-1.5-.4-2.4s.1-1.7.4-2.4V6.5H1.3C.5 8.1 0 10 0 12s.5 3.9 1.3 5.5l4-3.1z"/><path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4C17.9 1.2 15.2 0 12 0 7.3 0 3.3 2.6 1.3 6.5l4 3.1c.9-2.9 3.6-4.8 6.7-4.8z"/></svg>`;
+
 function updateTeamChip() {
-  const el = $('#teamChip');
-  if (!el) return;
-  if (teamState.activeWs) {
-    el.className = 'status-chip icon-chip team-chip ok';
-    el.title = `团队协作已连接：${teamState.activeWs.name}`;
-    el.dataset.tip = el.title;
-  } else if (teamState.user) {
-    el.className = 'status-chip icon-chip team-chip warn';
-    el.title = '已登录团队账号（点击选择或创建共享空间）';
-    el.dataset.tip = el.title;
-  } else {
-    el.className = 'status-chip icon-chip team-chip';
-    el.title = '团队协作空间：多人永久共享看板、文件、笔记与画布';
-    el.dataset.tip = el.title;
+  const acctBtn = $('#accountBtn');
+  const invBtn = $('#inviteTopBtn');
+  if (acctBtn) {
+    if (teamState.user) {
+      const display = teamState.user.displayName || (teamState.user.email || '').split('@')[0] || '我';
+      acctBtn.className = 'acct-btn signed-in';
+      acctBtn.title = `${display}${teamState.activeWs ? ` · 当前空间：${teamState.activeWs.name}` : ''}`;
+      acctBtn.setAttribute('aria-label', acctBtn.title);
+      acctBtn.innerHTML = `<span class="acct-av">${renderAvatarInner(teamState.user)}<i class="acct-dot" aria-hidden="true"></i></span><span class="acct-name">${esc(display)}</span>`;
+    } else {
+      acctBtn.className = 'acct-btn';
+      acctBtn.title = '登录账号，跨设备同步并邀请队友协作';
+      acctBtn.setAttribute('aria-label', '登录账号与协作空间');
+      acctBtn.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 19.5a7 7 0 0 1 14 0"/></svg><span>登录</span>`;
+    }
+  }
+  if (invBtn) {
+    invBtn.hidden = !teamState.user;
+    invBtn.title = teamState.activeWs ? `邀请成员加入「${teamState.activeWs.name}」` : '创建空间并邀请成员';
   }
 }
 
@@ -11758,66 +11776,101 @@ function teamPanelHTML() {
   const invUrl = ws?.inviteCode ? team.buildInviteUrl(ws.inviteCode) : '';
   const members = ws?.memberProfiles ? Object.entries(ws.memberProfiles) : [];
 
-  return `<h3>团队协作空间（Firebase 永久云同步）</h3>
-    ${!teamState.config ? `
-      <div class="stor">
-        <div class="stor-head"><b>第 1 步：粘贴 Firebase Web 配置（只需一次，免费免绑卡）</b></div>
-        <p class="stor-note">打开 <a href="https://console.firebase.google.com/" target="_blank" rel="noopener">Firebase Console</a> → 选你刚才为 Google Drive 建的项目（一键添加 Firebase）→ 开启 <b>Authentication（Google 登录）</b> 与 <b>Cloud Firestore（免费 Spark）</b> → 在项目设置复制 <code>firebaseConfig</code> JSON 粘贴到下方：</p>
-        <textarea id="teamCfgInp" rows="5" placeholder='{"apiKey":"...","authDomain":"...firebaseapp.com","projectId":"...","appId":"..."}' style="width:100%;font-family:monospace;font-size:12px;padding:8px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text)">${esc(cfgText)}</textarea>
-        <div class="stor-act" style="margin-top:8px">
-          <button type="button" class="btn primary" data-tm="save-cfg">保存配置并启用协作</button>
+  if (!user) {
+    return `<div class="tm-signin">
+      <div class="tm-brand-ring"><svg viewBox="0 0 64 64" aria-hidden="true"><path class="ink" d="M10 18a6 6 0 0 1 6-6h18v18h18v18a6 6 0 0 1-6 6H16a6 6 0 0 1-6-6z"/><rect class="cun" x="38" y="4" width="18" height="18" rx="3.5"/></svg></div>
+      <h3>登录方寸账号</h3>
+      <p>登录后即可保存你的个人空间，随时创建共享项目并生成永久邀请链接，让队友离线也能看到最新进展、文件与画布。</p>
+      <button type="button" class="tm-google-btn" data-tm="signin">${GOOGLE_G_SVG}<span>使用 Google 账号继续</span></button>
+      <details class="tm-adv">
+        <summary>高级：自定义云端项目配置</summary>
+        <textarea id="teamCfgInp" rows="4" placeholder='{"apiKey":"...","projectId":"..."}'>${esc(cfgText)}</textarea>
+        <div class="stor-act" style="margin-top:6px;justify-content:center">
+          <button type="button" class="btn sm" data-tm="save-cfg">保存配置</button>
+          <button type="button" class="btn ghost sm" data-tm="reset-cfg">恢复默认</button>
         </div>
-      </div>` : !user ? `
-      <div class="stor">
-        <div class="stor-head"><b>登录你的团队账号</b><span class="tag">${esc(teamState.config.projectId)}</span></div>
-        <p class="stor-note">登录后即可查看你创建或加入的所有协作空间。房主离线时，队友打开链接依然能看见全部最新进展、笔记、画布和文件清单。</p>
-        <div class="stor-act">
-          <button type="button" class="btn primary" data-tm="signin">使用 Google 账号登录</button>
-          <button type="button" class="btn ghost" data-tm="reset-cfg">重填 Firebase 配置</button>
-        </div>
-      </div>` : `
-      <div class="stor on">
-        <div class="stor-head"><b>${esc(user.displayName || user.email)}</b><span class="tag">${esc(user.email || '')}</span></div>
-        <div class="stor-act">
-          <input type="text" id="teamNewWsName" placeholder="新建协作空间名称（如：2027 课程项目）" style="flex:1;min-width:180px;height:30px;padding:0 8px;border-radius:7px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:12.5px">
-          <button type="button" class="btn primary" data-tm="create-ws">创建空间</button>
-          <button type="button" class="btn ghost" data-tm="signout">退出登录</button>
-        </div>
-      </div>
-      <div class="stor">
-        <div class="stor-head"><b>我的协作空间（${teamState.workspaces.length}）</b></div>
-        ${teamState.workspaces.length ? `
-          <div class="stor-act" style="flex-wrap:wrap">
-            ${teamState.workspaces.map((w) => `<button type="button" class="btn ${w.id === teamState.activeWsId ? 'primary' : ''}" data-tm="open-ws" data-ws="${esc(w.id)}">${esc(w.name)}（${(w.memberUids || []).length}人）</button>`).join('')}
-          </div>` : `<p class="stor-note">还没有加入任何协作空间，在上方输入名称创建一个，或粘贴队友的邀请码：</p>`}
-        <div class="stor-act" style="margin-top:8px">
-          <input type="text" id="teamJoinInp" value="${esc(teamState.pendingJoinCode || '')}" placeholder="输入邀请码加入空间" style="flex:1;min-width:160px;height:30px;padding:0 8px;border-radius:7px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:12.5px">
-          <button type="button" class="btn" data-tm="join-ws">加入空间</button>
+      </details>
+    </div>
+    <div class="modal-actions"><button type="button" class="btn ghost" data-tm="close">先在本地使用</button></div>`;
+  }
+
+  return `<div class="tm-hub">
+    <div class="tm-prof">
+      <div class="tm-prof-l">
+        <span class="acct-av tm-prof-av">${renderAvatarInner(user)}</span>
+        <div class="tm-prof-meta">
+          <b>${esc(user.displayName || user.email)}</b>
+          <span>${esc(user.email || '已登录')}</span>
         </div>
       </div>
-      ${ws ? `
-      <div class="stor on">
-        <div class="stor-head"><b>当前空间：${esc(ws.name)}</b><span class="tag">${esc(roleLabel[myRole] || '成员')}</span></div>
-        <div class="stor-meta">云端同步条目：${teamState.sharedCount} 项 · 成员 ${members.length} 人（${members.map(([, p]) => `${esc(p.displayName)}·${roleLabel[p.role] || p.role}`).join('、')}）</div>
-        <div class="stor-act">
-          ${(myRole === 'owner' || myRole === 'editor') ? '<button type="button" class="btn primary" data-tm="push-all">同步当前工作台到共享空间</button>' : ''}
-          ${invUrl ? '<button type="button" class="btn" data-tm="copy-invite">复制永久邀请链接</button>' : ''}
-          ${myRole === 'owner' ? '<button type="button" class="btn ghost" data-tm="regen-invite">重置邀请码(可编辑)</button>' : ''}
-          ${ws.driveFolderUrl ? `<a class="btn" href="${esc(ws.driveFolderUrl)}" target="_blank" rel="noopener">打开共享 Drive 文件夹</a>` : ''}
+      <button type="button" class="btn ghost sm" data-tm="signout">退出登录</button>
+    </div>
+
+    <div class="tm-sec">
+      <div class="tm-sec-h"><b>我的工作空间</b><span>${teamState.workspaces.length} 个云端空间</span></div>
+      ${teamState.workspaces.length ? `
+        <div class="tm-ws-list">
+          ${teamState.workspaces.map((w) => `<button type="button" class="tm-ws-pill${w.id === teamState.activeWsId ? ' on' : ''}" data-tm="open-ws" data-ws="${esc(w.id)}"><span>${esc(w.name)}</span><small>${(w.memberUids || []).length}人</small></button>`).join('')}
+        </div>` : `<div class="stor-note">还没有共享空间，在下面起个名字创建一个吧。</div>`}
+      <div class="tm-inline-form">
+        <input type="text" id="teamNewWsName" placeholder="新建共享空间名称（如：2027 课程项目）">
+        <button type="button" class="btn primary" data-tm="create-ws">创建空间</button>
+      </div>
+      <div class="tm-inline-form">
+        <input type="text" id="teamJoinInp" value="${esc(teamState.pendingJoinCode || '')}" placeholder="粘贴邀请码加入别人的空间">
+        <button type="button" class="btn" data-tm="join-ws">加入</button>
+      </div>
+    </div>
+
+    ${ws ? `
+    <div class="tm-sec">
+      <div class="tm-sec-h">
+        <b>邀请与成员 · ${esc(ws.name)}</b>
+        <span class="tm-role-tag ${esc(myRole)}">${esc(roleLabel[myRole] || '成员')}</span>
+      </div>
+      ${invUrl ? `
+      <div class="tm-invite-box">
+        <input type="text" readonly value="${esc(invUrl)}" id="teamInvUrlInp" aria-label="永久邀请链接">
+        <button type="button" class="btn primary" data-tm="copy-invite">复制链接</button>
+        ${myRole === 'owner' ? '<button type="button" class="btn ghost" data-tm="regen-invite" title="重新生成邀请链接">重置</button>' : ''}
+      </div>` : ''}
+      <div class="tm-members">
+        ${members.map(([, p]) => `
+          <div class="tm-mem-row">
+            <div class="tm-mem-l">
+              <span class="acct-av tm-mem-av">${renderAvatarInner(p)}</span>
+              <div class="tm-mem-txt"><b>${esc(p.displayName || '协作者')}</b><small>${esc(p.email || '')}</small></div>
+            </div>
+            <span class="tm-role-tag ${esc(p.role)}">${esc(roleLabel[p.role] || p.role)}</span>
+          </div>`).join('')}
+      </div>
+      <div class="stor-act" style="margin-top:4px;align-items:center;justify-content:space-between">
+        <span style="font-size:12px;color:var(--text-3)">云端已保存 ${teamState.sharedCount} 项内容</span>
+        <div style="display:flex;gap:6px">
+          ${ws.driveFolderUrl ? `<a class="btn sm" href="${esc(ws.driveFolderUrl)}" target="_blank" rel="noopener">共享 Drive</a>` : ''}
+          ${(myRole === 'owner' || myRole === 'editor') ? '<button type="button" class="btn primary-soft sm" data-tm="push-all">同步到云端</button>' : ''}
         </div>
-        ${teamState.activity.length ? `
-          <div style="margin-top:10px;border-top:1px solid var(--border);padding-top:8px;max-height:150px;overflow-y:auto">
-            <div style="font-size:11.5px;color:var(--text-3);margin-bottom:4px">最近团队动态</div>
-            ${teamState.activity.slice(0, 12).map((a) => `<div style="font-size:12px;color:var(--text-2);padding:2px 0">· ${esc(a.summary)} <span style="color:var(--text-3)">(${ago(a.createdAt)})</span></div>`).join('')}
-          </div>` : ''}
-      </div>` : ''}`}
-    <div class="modal-actions"><button type="button" class="btn" data-tm="close">关闭</button></div>`;
+      </div>
+      ${teamState.activity.length ? `
+      <div class="tm-act-list">
+        ${teamState.activity.slice(0, 8).map((a) => `<div class="tm-act-item">· ${esc(a.summary)} <span>${ago(a.createdAt)}</span></div>`).join('')}
+      </div>` : ''}
+    </div>` : ''}
+  </div>
+  <div class="modal-actions"><button type="button" class="btn" data-tm="close">完成</button></div>`;
 }
 
-async function openTeamPanel() {
+async function openTeamPanel({ focusInvite = false } = {}) {
   const m = $('#modal'), f = $('#modalInner');
-  m.classList.add('wide');
-  const paint = () => { f.innerHTML = teamPanelHTML(); };
+  m.classList.toggle('wide', !!teamState.user);
+  const paint = () => {
+    m.classList.toggle('wide', !!teamState.user);
+    f.innerHTML = teamPanelHTML();
+    if (focusInvite && teamState.activeWs) {
+      const inp = f.querySelector('#teamInvUrlInp');
+      if (inp) { inp.focus(); inp.select(); }
+    }
+  };
   teamState.repainter = paint;
   paint();
   f.onsubmit = (e) => e.preventDefault();
@@ -11845,8 +11898,8 @@ async function openTeamPanel() {
       return;
     }
     if (act === 'reset-cfg') {
-      teamState.config = null;
-      ls.set('firebaseConfig', null);
+      teamState.config = team.DEFAULT_FIREBASE_CONFIG;
+      ls.set('firebaseConfig', team.DEFAULT_FIREBASE_CONFIG);
       paint();
       return;
     }

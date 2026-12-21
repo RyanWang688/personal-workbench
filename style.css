@@ -3226,3 +3226,178 @@ body.quicknote-app .ne-b-h3 .ne-ce,
   .float-note { animation: none; }
   .fn-hbtn, .qn-topbar .qn-ibtn, .qn-todo-btn, .qn-picker-btn, .qn-chev, .ne-todo-chk { transition: none !important; }
 }
+
+/* ---------- 账号系统与团队协作 UI/UX（Notion / Linear 风格） ---------- */
+.acct-slot { display: inline-flex; align-items: center; gap: 7px; margin-left: 4px; padding-left: 10px; border-left: 1px solid var(--border); flex: none; }
+.invite-top-btn { height: 34px; padding: 0 12px; font-size: 13px; border-radius: 9px; }
+.invite-top-btn[hidden] { display: none; }
+.invite-top-btn svg { width: 15px; height: 15px; }
+.acct-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 12px 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--dur-fast) var(--ease-smooth), border-color var(--dur-fast) var(--ease-smooth), transform var(--dur-fast) var(--ease-smooth);
+}
+.acct-btn:hover { background: var(--surface-2); border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+.acct-btn:active { transform: scale(.96); }
+.acct-btn svg { width: 15px; height: 15px; color: var(--text-2); }
+.acct-btn.signed-in { padding: 3px 11px 3px 3px; }
+.acct-av {
+  position: relative;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--brand) 78%, var(--accent)));
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  flex: none;
+}
+.acct-av img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.acct-dot {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ok);
+  border: 1.5px solid var(--surface);
+}
+.acct-name { max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.tm-signin {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 20px 18px 10px;
+  gap: 10px;
+}
+.tm-brand-ring {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--brand) 12%, var(--surface-2));
+  display: grid;
+  place-items: center;
+  color: var(--text);
+}
+.tm-brand-ring svg { width: 26px; height: 26px; stroke: none; }
+.tm-brand-ring .ink { fill: currentColor; }
+.tm-brand-ring .cun { fill: var(--brand); }
+.tm-signin h3 { margin: 2px 0 0; font-size: 19px; letter-spacing: -.015em; }
+.tm-signin p { margin: 0; font-size: 13px; color: var(--text-2); line-height: 1.6; max-width: 340px; }
+.tm-google-btn {
+  margin-top: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  max-width: 300px;
+  height: 42px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .06);
+  transition: background var(--dur-fast) var(--ease-smooth), border-color var(--dur-fast) var(--ease-smooth), transform var(--dur-fast) var(--ease-smooth);
+}
+.tm-google-btn:hover { background: var(--surface-2); border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); transform: translateY(-1px); }
+.tm-google-btn:active { transform: scale(.98); }
+.tm-google-btn svg { width: 18px; height: 18px; stroke: none; }
+.tm-adv { margin-top: 12px; width: 100%; max-width: 360px; text-align: left; font-size: 12px; color: var(--text-3); }
+.tm-adv summary { cursor: pointer; text-align: center; }
+.tm-adv textarea { width: 100%; margin-top: 8px; font-family: ui-monospace, monospace; font-size: 11.5px; padding: 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
+
+.tm-hub { display: flex; flex-direction: column; gap: 14px; }
+.tm-prof {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.tm-prof-l { display: flex; align-items: center; gap: 11px; min-width: 0; }
+.tm-prof-av { width: 40px; height: 40px; font-size: 15px; }
+.tm-prof-meta { display: flex; flex-direction: column; min-width: 0; }
+.tm-prof-meta b { font-size: 14px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tm-prof-meta span { font-size: 12px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.tm-sec { display: flex; flex-direction: column; gap: 8px; padding: 13px 14px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); }
+.tm-sec-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.tm-sec-h b { font-size: 13px; color: var(--text); }
+.tm-sec-h span { font-size: 11.5px; color: var(--text-3); }
+
+.tm-ws-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.tm-ws-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all .14s var(--ease-smooth);
+}
+.tm-ws-pill:hover { color: var(--text); border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+.tm-ws-pill.on { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 55%, transparent); color: var(--accent); font-weight: 600; }
+.tm-ws-pill small { font-size: 11px; opacity: .78; }
+
+.tm-inline-form { display: flex; align-items: center; gap: 7px; }
+.tm-inline-form input { flex: 1; min-width: 0; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 12.5px; outline: none; }
+.tm-inline-form input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.tm-inline-form .btn { height: 32px; padding: 0 12px; font-size: 12.5px; border-radius: 8px; }
+
+.tm-invite-box { display: flex; align-items: center; gap: 6px; padding: 5px; border-radius: 10px; background: var(--bg); border: 1px solid var(--border); }
+.tm-invite-box input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text-2); font-size: 12px; padding: 0 6px; outline: none; font-family: ui-monospace, monospace; }
+.tm-invite-box .btn { height: 28px; padding: 0 11px; font-size: 12px; border-radius: 7px; }
+
+.tm-members { display: flex; flex-direction: column; gap: 4px; max-height: 150px; overflow-y: auto; }
+.tm-mem-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 6px; border-radius: 8px; }
+.tm-mem-row:hover { background: var(--surface-2); }
+.tm-mem-l { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.tm-mem-av { width: 26px; height: 26px; font-size: 11px; }
+.tm-mem-txt { display: flex; flex-direction: column; min-width: 0; }
+.tm-mem-txt b { font-size: 12.5px; font-weight: 550; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tm-mem-txt small { font-size: 11px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tm-role-tag { font-size: 11px; padding: 2px 7px; border-radius: 99px; background: var(--surface-2); color: var(--text-2); flex: none; }
+.tm-role-tag.owner { background: color-mix(in srgb, var(--brand) 14%, transparent); color: var(--brand); font-weight: 600; }
+.tm-role-tag.editor { background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+
+.tm-act-list { display: flex; flex-direction: column; gap: 4px; max-height: 130px; overflow-y: auto; padding-top: 6px; border-top: 1px solid var(--border); }
+.tm-act-item { font-size: 12px; color: var(--text-2); line-height: 1.5; }
+.tm-act-item span { color: var(--text-3); font-size: 11px; }
+
+@media (max-width: 720px) {
+  .acct-slot { margin-left: 0; padding-left: 6px; }
+  .acct-name, .invite-top-btn span { display: none; }
+  .acct-btn.signed-in { padding: 3px; }
+  .invite-top-btn { padding: 0 9px; }
+}

@@ -13,8 +13,8 @@
     // 尽早应用主题，避免刷新时闪一下
     try { var t = JSON.parse(localStorage.getItem('wb:theme') || '"auto"'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
   </script>
-  <link rel="stylesheet" href="style.css?v=86">
-  <link rel="modulepreload" href="app.js?v=118">
+  <link rel="stylesheet" href="style.css?v=87">
+  <link rel="modulepreload" href="app.js?v=119">
   <link rel="modulepreload" href="notes-core.js?v=4">
   <link rel="modulepreload" href="notes-ui.js?v=11">
   <link rel="modulepreload" href="rich-paste.js?v=1">
@@ -63,6 +63,15 @@
       <button class="btn ghost drafts-toggle" data-action="toggle-drafts" aria-controls="drafts" aria-expanded="false" title="功能区">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M14 4v16"/></svg><span>功能区</span><b class="badge" id="zonesBadge">0</b>
       </button>
+      <div class="acct-slot" id="acctSlot">
+        <button type="button" class="btn primary-soft invite-top-btn" data-action="team-invite" id="inviteTopBtn" hidden title="邀请成员加入当前协作空间">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0"/><path d="M18.5 8v6M15.5 11h6"/></svg><span>邀请</span>
+        </button>
+        <button type="button" class="acct-btn" data-action="team-panel" id="accountBtn" aria-label="登录账号与协作空间" title="登录账号，跨设备同步并邀请队友协作">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 19.5a7 7 0 0 1 14 0"/></svg>
+          <span>登录</span>
+        </button>
+      </div>
     </div>
   </header>
 
@@ -71,7 +80,6 @@
     <div class="status">
       <button class="status-chip icon-chip float-note-chip" data-action="toggle-float-note" id="floatNoteChip" aria-label="悬浮笔记（Alt+N）" aria-pressed="false" data-tip="悬浮笔记（Alt+N）" title="悬浮笔记：在任意页面随时记笔记（快捷键 Alt+N）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11l3 3v13H5z"/><path d="M15 4v3h4"/><path d="M8.5 11h7M8.5 15h4.5"/></svg></button>
       <button class="assoc-chip icon-chip" data-action="assoc-panel" id="assocChip" aria-label="智能关联" title="智能关联"></button>
-      <button class="status-chip icon-chip team-chip" data-action="team-panel" id="teamChip" aria-label="团队协作空间" data-tip="团队协作空间" title="团队协作空间：多人永久共享看板、文件、笔记与画布"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0"/><circle cx="17.5" cy="9.5" r="2.5"/><path d="M15.5 19a4.5 4.5 0 0 1 5-4.2"/></svg><i class="st-dot" aria-hidden="true"></i></button>
       <button class="status-chip icon-chip" data-action="storage-info" id="storageChip" aria-label="存储状态" title="正在检查存储…"></button>
       <button class="status-chip icon-chip" data-action="backup" id="backupChip" aria-label="备份状态" title="尚未备份"></button>
       <button class="status-chip icon-chip sidebar-toggle-chip" data-action="toggle-drafts-rail" id="sidebarToggleChip" aria-label="收起或展开右侧功能区（Ctrl+\）" data-tip="收起 / 展开右侧功能区（Ctrl+\）" title="收起 / 展开右侧功能区（Ctrl+\）"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M15 4v16"/></svg></button>
@@ -200,6 +208,6 @@
   <input type="file" id="dirInput" webkitdirectory directory multiple hidden>
   <input type="file" id="restoreInput" accept=".wbk" hidden>
   <noscript>此工作台需要启用 JavaScript。</noscript>
-  <script type="module" src="app.js?v=118"></script>
+  <script type="module" src="app.js?v=119"></script>
 </body>
 </html>
