@@ -1,5 +1,6 @@
 import * as db from './db.js?v=11';
 import * as gd from './gdrive.js?v=1';
+import * as team from './team.js?v=1';
 import * as pv from './preview.js?v=7';
 import * as collab from './collab.js?v=8';
 import * as rn from './rename.js?v=1';
@@ -9008,6 +9009,7 @@ document.addEventListener('click', async (e) => {
     case 'backup': return doBackup();
     case 'restore': return $('#restoreInput').click();
     case 'storage-info': await ensureAccess(); return storageInfo();
+    case 'team-panel': return openTeamPanel();
     case 'download': return download(btn.dataset.id);
     case 'close-viewer': return closeViewer();
     case 'zoom-in': return zoomAt(1.25, null, null, true);
@@ -11585,6 +11587,335 @@ async function openBatchRename(cards, contextTitle = '') {
   });
 }
 
+// ---------- 持久化多人团队协作（Firebase Auth + Firestore Spark 免费版） ----------
+const teamState = {
+  config: ls.get('firebaseConfig', null),
+  user: null,
+  workspaces: [],
+  activeWsId: ls.get('activeTeamWs', ''),
+  activeWs: null,
+  activity: [],
+  sharedCount: 0,
+  ready: false,
+  pendingJoinCode: team.parseJoinCodeFromSearch(location.search),
+  repainter: null,
+};
+
+function updateTeamChip() {
+  const el = $('#teamChip');
+  if (!el) return;
+  if (teamState.activeWs) {
+    el.className = 'status-chip icon-chip team-chip ok';
+    el.title = `团队协作已连接：${teamState.activeWs.name}`;
+    el.dataset.tip = el.title;
+  } else if (teamState.user) {
+    el.className = 'status-chip icon-chip team-chip warn';
+    el.title = '已登录团队账号（点击选择或创建共享空间）';
+    el.dataset.tip = el.title;
+  } else {
+    el.className = 'status-chip icon-chip team-chip';
+    el.title = '团队协作空间：多人永久共享看板、文件、笔记与画布';
+    el.dataset.tip = el.title;
+  }
+}
+
+async function applySharedItemsToLocal(items = []) {
+  if (!items.length) return;
+  const cols = [];
+  const cards = [];
+  for (const it of items) {
+    if (!it?.parsedData || it.deleted) continue;
+    if (it.kind === 'column-rec') cols.push(it.parsedData);
+    else if (it.kind === 'card-rec') cards.push(it.parsedData);
+  }
+  if (cols.length) await db.putMany('columns', cols);
+  if (cards.length) await db.putMany('cards', cards);
+  if (cols.length || cards.length) {
+    await load();
+    render();
+    refreshStatus();
+  }
+}
+
+async function pushCurrentStateToTeam() {
+  const wsId = teamState.activeWsId;
+  if (!wsId || !teamState.user) return toast('请先进入一个共享空间', { error: true });
+  const role = teamState.activeWs?.members?.[teamState.user.uid];
+  if (role !== 'owner' && role !== 'editor') return toast('你当前是只读成员，无法推送修改', { error: true });
+  const t = toast('正在同步工作台到云端协作空间…', { sticky: true });
+  try {
+    const [allCols, allCards] = await Promise.all([db.getAll('columns'), db.getAll('cards')]);
+    let done = 0;
+    const total = allCols.length + allCards.length;
+    for (const col of allCols) {
+      await team.upsertSharedItem(wsId, {
+        id: `col_${col.id}`,
+        kind: 'column-rec',
+        title: col.title || col.kind || '区域',
+        data: col,
+      });
+      done++;
+      if (done % 10 === 0 || done === total) t.set(`正在同步 ${done}/${total}…`);
+    }
+    for (const card of allCards) {
+      await team.upsertSharedItem(wsId, {
+        id: `card_${card.id}`,
+        kind: 'card-rec',
+        title: card.name || card.title || '卡片',
+        data: card,
+      });
+      done++;
+      if (done % 20 === 0 || done === total) t.set(`正在同步 ${done}/${total}…`);
+    }
+    await team.logActivity(wsId, {
+      kind: 'sync',
+      summary: `${teamState.user.displayName || teamState.user.email || '协作者'} 同步了 ${allCols.length} 个区域/笔记/画布与 ${allCards.length} 张卡片`,
+    });
+    t.close();
+    toast(`已推送 ${allCols.length} 个区域与 ${allCards.length} 张卡片到共享空间`);
+  } catch (e) {
+    t.close();
+    toast(`推送失败：${e?.message || e}`, { error: true });
+  }
+}
+
+async function activateTeamWorkspace(wsId) {
+  if (!wsId) return;
+  teamState.activeWsId = wsId;
+  ls.set('activeTeamWs', wsId);
+  team.subscribeWorkspace(wsId, {
+    onWorkspace: (ws) => {
+      teamState.activeWs = ws;
+      updateTeamChip();
+      teamState.repainter?.();
+    },
+    onItems: async (items) => {
+      teamState.sharedCount = items.filter((i) => !i.deleted).length;
+      await applySharedItemsToLocal(items);
+      teamState.repainter?.();
+    },
+    onActivity: (logs) => {
+      teamState.activity = logs;
+      teamState.repainter?.();
+    },
+    onError: (err) => toast(`团队同步异常：${err?.message || err}`, { error: true }),
+  });
+}
+
+async function ensureTeamInit() {
+  if (!teamState.config) return false;
+  if (team.isInitialized()) return true;
+  try {
+    await team.initTeam(teamState.config, {
+      onAuthChange: async (user) => {
+        teamState.user = user;
+        if (user) {
+          teamState.workspaces = await team.listMyWorkspaces().catch(() => []);
+          if (teamState.pendingJoinCode) {
+            const code = teamState.pendingJoinCode;
+            teamState.pendingJoinCode = '';
+            try {
+              const joined = await team.joinWorkspaceByCode(code);
+              history.replaceState(null, '', location.pathname + location.search.replace(/([?&])join=[^&]+&?/, '$1').replace(/[?&]$/, ''));
+              teamState.workspaces = await team.listMyWorkspaces().catch(() => [joined]);
+              await activateTeamWorkspace(joined.id);
+              toast(`已加入协作空间「${joined.name}」`);
+            } catch (e) {
+              toast(`加入邀请失败：${e?.message || e}`, { error: true });
+            }
+          } else if (teamState.activeWsId && teamState.workspaces.some((w) => w.id === teamState.activeWsId)) {
+            await activateTeamWorkspace(teamState.activeWsId);
+          }
+        } else {
+          teamState.workspaces = [];
+          teamState.activeWs = null;
+          teamState.activity = [];
+        }
+        updateTeamChip();
+        teamState.repainter?.();
+      },
+    });
+    teamState.ready = true;
+    return true;
+  } catch (e) {
+    toast(`初始化 Firebase 失败：${e?.message || e}`, { error: true });
+    return false;
+  }
+}
+
+async function initTeamFromUrl() {
+  updateTeamChip();
+  if (teamState.config) await ensureTeamInit();
+  if (teamState.pendingJoinCode) openTeamPanel();
+}
+
+function teamPanelHTML() {
+  const cfgText = teamState.config ? JSON.stringify(teamState.config, null, 2) : '';
+  const ws = teamState.activeWs;
+  const user = teamState.user;
+  const myRole = ws && user ? ws.members?.[user.uid] : '';
+  const roleLabel = { owner: '拥有者', editor: '可编辑', viewer: '只读' };
+  const invUrl = ws?.inviteCode ? team.buildInviteUrl(ws.inviteCode) : '';
+  const members = ws?.memberProfiles ? Object.entries(ws.memberProfiles) : [];
+
+  return `<h3>团队协作空间（Firebase 永久云同步）</h3>
+    ${!teamState.config ? `
+      <div class="stor">
+        <div class="stor-head"><b>第 1 步：粘贴 Firebase Web 配置（只需一次，免费免绑卡）</b></div>
+        <p class="stor-note">打开 <a href="https://console.firebase.google.com/" target="_blank" rel="noopener">Firebase Console</a> → 选你刚才为 Google Drive 建的项目（一键添加 Firebase）→ 开启 <b>Authentication（Google 登录）</b> 与 <b>Cloud Firestore（免费 Spark）</b> → 在项目设置复制 <code>firebaseConfig</code> JSON 粘贴到下方：</p>
+        <textarea id="teamCfgInp" rows="5" placeholder='{"apiKey":"...","authDomain":"...firebaseapp.com","projectId":"...","appId":"..."}' style="width:100%;font-family:monospace;font-size:12px;padding:8px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text)">${esc(cfgText)}</textarea>
+        <div class="stor-act" style="margin-top:8px">
+          <button type="button" class="btn primary" data-tm="save-cfg">保存配置并启用协作</button>
+        </div>
+      </div>` : !user ? `
+      <div class="stor">
+        <div class="stor-head"><b>登录你的团队账号</b><span class="tag">${esc(teamState.config.projectId)}</span></div>
+        <p class="stor-note">登录后即可查看你创建或加入的所有协作空间。房主离线时，队友打开链接依然能看见全部最新进展、笔记、画布和文件清单。</p>
+        <div class="stor-act">
+          <button type="button" class="btn primary" data-tm="signin">使用 Google 账号登录</button>
+          <button type="button" class="btn ghost" data-tm="reset-cfg">重填 Firebase 配置</button>
+        </div>
+      </div>` : `
+      <div class="stor on">
+        <div class="stor-head"><b>${esc(user.displayName || user.email)}</b><span class="tag">${esc(user.email || '')}</span></div>
+        <div class="stor-act">
+          <input type="text" id="teamNewWsName" placeholder="新建协作空间名称（如：2027 课程项目）" style="flex:1;min-width:180px;height:30px;padding:0 8px;border-radius:7px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:12.5px">
+          <button type="button" class="btn primary" data-tm="create-ws">创建空间</button>
+          <button type="button" class="btn ghost" data-tm="signout">退出登录</button>
+        </div>
+      </div>
+      <div class="stor">
+        <div class="stor-head"><b>我的协作空间（${teamState.workspaces.length}）</b></div>
+        ${teamState.workspaces.length ? `
+          <div class="stor-act" style="flex-wrap:wrap">
+            ${teamState.workspaces.map((w) => `<button type="button" class="btn ${w.id === teamState.activeWsId ? 'primary' : ''}" data-tm="open-ws" data-ws="${esc(w.id)}">${esc(w.name)}（${(w.memberUids || []).length}人）</button>`).join('')}
+          </div>` : `<p class="stor-note">还没有加入任何协作空间，在上方输入名称创建一个，或粘贴队友的邀请码：</p>`}
+        <div class="stor-act" style="margin-top:8px">
+          <input type="text" id="teamJoinInp" value="${esc(teamState.pendingJoinCode || '')}" placeholder="输入邀请码加入空间" style="flex:1;min-width:160px;height:30px;padding:0 8px;border-radius:7px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:12.5px">
+          <button type="button" class="btn" data-tm="join-ws">加入空间</button>
+        </div>
+      </div>
+      ${ws ? `
+      <div class="stor on">
+        <div class="stor-head"><b>当前空间：${esc(ws.name)}</b><span class="tag">${esc(roleLabel[myRole] || '成员')}</span></div>
+        <div class="stor-meta">云端同步条目：${teamState.sharedCount} 项 · 成员 ${members.length} 人（${members.map(([, p]) => `${esc(p.displayName)}·${roleLabel[p.role] || p.role}`).join('、')}）</div>
+        <div class="stor-act">
+          ${(myRole === 'owner' || myRole === 'editor') ? '<button type="button" class="btn primary" data-tm="push-all">同步当前工作台到共享空间</button>' : ''}
+          ${invUrl ? '<button type="button" class="btn" data-tm="copy-invite">复制永久邀请链接</button>' : ''}
+          ${myRole === 'owner' ? '<button type="button" class="btn ghost" data-tm="regen-invite">重置邀请码(可编辑)</button>' : ''}
+          ${ws.driveFolderUrl ? `<a class="btn" href="${esc(ws.driveFolderUrl)}" target="_blank" rel="noopener">打开共享 Drive 文件夹</a>` : ''}
+        </div>
+        ${teamState.activity.length ? `
+          <div style="margin-top:10px;border-top:1px solid var(--border);padding-top:8px;max-height:150px;overflow-y:auto">
+            <div style="font-size:11.5px;color:var(--text-3);margin-bottom:4px">最近团队动态</div>
+            ${teamState.activity.slice(0, 12).map((a) => `<div style="font-size:12px;color:var(--text-2);padding:2px 0">· ${esc(a.summary)} <span style="color:var(--text-3)">(${ago(a.createdAt)})</span></div>`).join('')}
+          </div>` : ''}
+      </div>` : ''}`}
+    <div class="modal-actions"><button type="button" class="btn" data-tm="close">关闭</button></div>`;
+}
+
+async function openTeamPanel() {
+  const m = $('#modal'), f = $('#modalInner');
+  m.classList.add('wide');
+  const paint = () => { f.innerHTML = teamPanelHTML(); };
+  teamState.repainter = paint;
+  paint();
+  f.onsubmit = (e) => e.preventDefault();
+  const close = () => { teamState.repainter = null; m.classList.remove('wide'); f.onclick = null; if (m.open) m.close(); };
+  m.oncancel = close;
+  f.onclick = async (e) => {
+    const b = e.target.closest('[data-tm]');
+    if (!b) return;
+    const act = b.dataset.tm;
+    if (act === 'close') return close();
+    if (act === 'save-cfg') {
+      const raw = f.querySelector('#teamCfgInp')?.value?.trim() || '';
+      try {
+        const parsed = JSON.parse(raw);
+        const v = team.validateFirebaseConfig(parsed);
+        if (!v.ok) return toast(v.error, { error: true });
+        teamState.config = v.config;
+        ls.set('firebaseConfig', v.config);
+        await ensureTeamInit();
+        toast('Firebase 配置已保存，请点击 Google 登录');
+        paint();
+      } catch (err) {
+        toast(`JSON 格式有误：${err.message}`, { error: true });
+      }
+      return;
+    }
+    if (act === 'reset-cfg') {
+      teamState.config = null;
+      ls.set('firebaseConfig', null);
+      paint();
+      return;
+    }
+    if (act === 'signin') {
+      try {
+        await ensureTeamInit();
+        await team.signInWithGoogle();
+        toast('已登录 Google 团队账号 ✓');
+      } catch (err) {
+        toast(`登录失败：${err.message || err}`, { error: true });
+      }
+      return;
+    }
+    if (act === 'signout') {
+      await team.signOutTeam();
+      teamState.activeWsId = '';
+      ls.set('activeTeamWs', '');
+      updateTeamChip();
+      paint();
+      return;
+    }
+    if (act === 'create-ws') {
+      const name = f.querySelector('#teamNewWsName')?.value?.trim() || '共享工作空间';
+      try {
+        const ws = await team.createWorkspace({ name });
+        teamState.workspaces = await team.listMyWorkspaces();
+        await activateTeamWorkspace(ws.id);
+        toast(`已创建共享空间「${ws.name}」`);
+      } catch (err) {
+        toast(`创建失败：${err.message || err}`, { error: true });
+      }
+      return;
+    }
+    if (act === 'open-ws') {
+      await activateTeamWorkspace(b.dataset.ws);
+      return;
+    }
+    if (act === 'join-ws') {
+      const code = f.querySelector('#teamJoinInp')?.value?.trim() || '';
+      try {
+        const ws = await team.joinWorkspaceByCode(code);
+        teamState.workspaces = await team.listMyWorkspaces();
+        await activateTeamWorkspace(ws.id);
+        toast(`已加入「${ws.name}」`);
+      } catch (err) {
+        toast(`加入失败：${err.message || err}`, { error: true });
+      }
+      return;
+    }
+    if (act === 'push-all') return pushCurrentStateToTeam();
+    if (act === 'copy-invite') {
+      const url = teamState.activeWs?.inviteCode ? team.buildInviteUrl(teamState.activeWs.inviteCode) : '';
+      if (!url) return;
+      try { await navigator.clipboard.writeText(url); toast('永久邀请链接已复制，发给队友即可加入'); } catch { toast(url); }
+      return;
+    }
+    if (act === 'regen-invite') {
+      if (!teamState.activeWs) return;
+      try {
+        await team.refreshInviteCode(teamState.activeWs.id, 'editor', teamState.activeWs.name);
+        toast('已生成新的邀请链接（有效期 30 天）');
+      } catch (err) {
+        toast(`重置失败：${err.message || err}`, { error: true });
+      }
+    }
+  };
+  if (!m.open) m.showModal();
+}
+
 const IS_QUICKNOTE_APP = new URLSearchParams(location.search).get('mode') === 'quicknote';
 async function handleQuickNoteHash() {
   const payload = parseQuickNoteHash(location.hash);
@@ -11630,6 +11961,7 @@ window.addEventListener('hashchange', () => { handleQuickNoteHash(); });
     if (state.cards.length) requestPersist();
     addReposFromLink();
     await initCollabFromUrl();
+    await initTeamFromUrl();
     await sweepExpired();
     setInterval(sweepExpired, 3600e3);
   } catch (e) {

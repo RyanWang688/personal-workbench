@@ -1,0 +1,456 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — Fangcun (personal-workbench)
+// ===============================================================
+//
+// This security rules file assumes the following Firestore data structures:
+//
+// Collection: users/{uid}
+// Document ID: Firebase Auth UID
+// Fields:
+//   - uid: string (required, immutable, == path {uid} == request.auth.uid)
+//   - email: string (required, valid email format, 1..254 chars) - PII, owner-only
+//   - displayName: string (required, 1..100 chars)
+//   - photoURL: string (optional, empty or http/https URL, max 1000 chars)
+//   - updatedAt: number | timestamp (required)
+//
+// Collection: workspaces/{wsId}
+// Document ID: workspace ID
+// Fields:
+//   - name: string (required, 1..100 chars)
+//   - ownerUid: string (required, immutable on update, == request.auth.uid on create)
+//   - members: map (required, 1..50 entries: uid -> 'owner' | 'editor' | 'viewer')
+//   - memberUids: list<string> (required, 1..50 entries, 1:1 match with members keys)
+//   - memberProfiles: map (optional, max 50 entries: uid -> { displayName, email, role })
+//   - inviteCode: string (optional, 8..64 chars; must match invites/{code} for self-join)
+//   - driveFolderUrl: string (optional, empty or http/https URL, max 500 chars)
+//   - createdAt: number | timestamp (required, immutable on update)
+//   - updatedAt: number | timestamp (required)
+//
+// Subcollection: workspaces/{wsId}/items/{itemId}
+// Document ID: item ID (board column, card, folder, note, canvas, file index entry)
+// Fields:
+//   - id: string (required, immutable on update, 1..128 chars, == path {itemId})
+//   - kind: string (required, 1..40 chars)
+//   - title: string (required, 0..200 chars)
+//   - data: map (max 100 keys) | string (max 500000 chars) (optional)
+//   - updatedAt: number | timestamp (required)
+//   - updatedBy: string (required, == request.auth.uid on write)
+//   - updatedByName: string (required, 0..100 chars)
+//   - deleted: bool (optional)
+//
+// Subcollection: workspaces/{wsId}/activity/{actId}
+// Document ID: activity event ID (append-only audit log)
+// Fields:
+//   - kind: string (required, 1..40 chars)
+//   - summary: string (required, 1..300 chars)
+//   - actorUid: string (required, == request.auth.uid on create)
+//   - actorName: string (required, 0..100 chars)
+//   - targetId: string (optional, max 128 chars)
+//   - createdAt: number | timestamp (required)
+//
+// Collection: invites/{code}
+// Document ID: invite code (8..64 chars)
+// Fields:
+//   - wsId: string (required, immutable on update, 1..128 chars)
+//   - workspaceName: string (required, 1..100 chars)
+//   - role: string (required, 'editor' | 'viewer' — never 'owner')
+//   - createdBy: string (required, immutable on update, == request.auth.uid on create)
+//   - createdAt: number | timestamp (required, immutable on update)
+//   - expiresAt: number (optional, ms epoch > 0; self-join requires > request.time.toMillis())
+//
+// Note on queries:
+//   - Listing workspaces requires querying by membership, e.g.
+//     where('memberUids', 'array-contains', request.auth.uid).
+//   - Self-join validates against invites/{resource.data.inviteCode}, so the
+//     workspace owner must keep workspace.inviteCode aligned with the active
+//     invite document.
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isTimeValue(val) {
+      return val is number || val is timestamp;
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() >= 3 &&
+        email.size() <= 254 &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidUrl(url) {
+      return url is string &&
+        (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    function isValidOptionalUrl(data, field, maxLen) {
+      return !(field in data) ||
+        (data[field] is string &&
+         data[field].size() <= maxLen &&
+         (data[field].size() == 0 || isValidUrl(data[field])));
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidInviteCode(code) {
+      return isValidString(code, 8, 64);
+    }
+
+    function workspacePath(wsId) {
+      return /databases/$(database)/documents/workspaces/$(wsId);
+    }
+
+    function workspaceExists(wsId) {
+      return wsId is string && wsId.size() >= 1 && wsId.size() <= 128 && exists(workspacePath(wsId));
+    }
+
+    function isWorkspaceOwnerDoc(wsData) {
+      return isAuthenticated() &&
+        wsData.ownerUid == request.auth.uid &&
+        request.auth.uid in wsData.members &&
+        wsData.members[request.auth.uid] == 'owner';
+    }
+
+    function isWorkspaceEditorDoc(wsData) {
+      return isAuthenticated() &&
+        request.auth.uid in wsData.members &&
+        wsData.members[request.auth.uid] == 'editor';
+    }
+
+    function isWorkspaceOwner(wsId) {
+      return isAuthenticated() &&
+        workspaceExists(wsId) &&
+        isWorkspaceOwnerDoc(get(workspacePath(wsId)).data);
+    }
+
+    function isWorkspaceEditor(wsId) {
+      return isAuthenticated() &&
+        workspaceExists(wsId) &&
+        (get(workspacePath(wsId)).data.ownerUid == request.auth.uid ||
+         (request.auth.uid in get(workspacePath(wsId)).data.members &&
+          get(workspacePath(wsId)).data.members[request.auth.uid] in ['owner', 'editor']));
+    }
+
+    function isWorkspaceMember(wsId) {
+      return isAuthenticated() &&
+        workspaceExists(wsId) &&
+        request.auth.uid in get(workspacePath(wsId)).data.memberUids &&
+        request.auth.uid in get(workspacePath(wsId)).data.members &&
+        get(workspacePath(wsId)).data.members[request.auth.uid] in ['owner', 'editor', 'viewer'];
+    }
+
+    // ===============================================================
+    // Domain Validators (called in both create and update)
+    // ===============================================================
+
+    function isValidUser(data, uid) {
+      return hasOnlyAllowedFields(['uid', 'email', 'displayName', 'photoURL', 'updatedAt']) &&
+        hasRequiredFields(['uid', 'email', 'displayName', 'updatedAt']) &&
+        data.uid is string && data.uid == uid &&
+        isValidEmail(data.email) &&
+        isValidString(data.displayName, 1, 100) &&
+        isValidOptionalUrl(data, 'photoURL', 1000) &&
+        isTimeValue(data.updatedAt);
+    }
+
+    function isValidMemberProfileEntry(profile, expectedRole) {
+      return profile is map &&
+        profile.keys().hasOnly(['displayName', 'email', 'role']) &&
+        profile.keys().hasAll(['role']) &&
+        profile.role == expectedRole &&
+        (!('displayName' in profile) || isValidString(profile.displayName, 0, 100)) &&
+        (!('email' in profile) || (profile.email is string && profile.email.size() <= 254));
+    }
+
+    function isValidWorkspace(data) {
+      return hasOnlyAllowedFields([
+          'name',
+          'ownerUid',
+          'members',
+          'memberUids',
+          'memberProfiles',
+          'inviteCode',
+          'driveFolderUrl',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        hasRequiredFields([
+          'name',
+          'ownerUid',
+          'members',
+          'memberUids',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidString(data.name, 1, 100) &&
+        isValidString(data.ownerUid, 1, 128) &&
+        data.members is map &&
+        data.members.size() >= 1 &&
+        data.members.size() <= 50 &&
+        data.memberUids is list &&
+        data.memberUids.size() >= 1 &&
+        data.memberUids.size() <= 50 &&
+        // Guarantee exact 1:1 bijection between members keys and memberUids
+        data.members.size() == data.memberUids.size() &&
+        data.members.keys().hasAll(data.memberUids) &&
+        data.memberUids.hasAll(data.members.keys()) &&
+        data.ownerUid in data.members &&
+        data.members[data.ownerUid] == 'owner' &&
+        data.ownerUid in data.memberUids &&
+        (!('memberProfiles' in data) ||
+          (data.memberProfiles is map && data.memberProfiles.size() <= 50)) &&
+        (!('inviteCode' in data) || isValidInviteCode(data.inviteCode)) &&
+        isValidOptionalUrl(data, 'driveFolderUrl', 500) &&
+        isTimeValue(data.createdAt) &&
+        isTimeValue(data.updatedAt);
+    }
+
+    function isValidSelfJoinProfiles(expectedRole) {
+      let changedTopKeys = request.resource.data.diff(resource.data).affectedKeys();
+      return !('memberProfiles' in changedTopKeys) ||
+        (
+          'memberProfiles' in request.resource.data &&
+          isValidMemberProfileEntry(request.resource.data.memberProfiles[request.auth.uid], expectedRole) &&
+          (
+            ('memberProfiles' in resource.data &&
+             request.resource.data.memberProfiles.diff(resource.data.memberProfiles).affectedKeys().hasOnly([request.auth.uid]) &&
+             request.resource.data.memberProfiles.diff(resource.data.memberProfiles).removedKeys().size() == 0) ||
+            (!('memberProfiles' in resource.data) &&
+             request.resource.data.memberProfiles.keys().hasOnly([request.auth.uid]))
+          )
+        );
+    }
+
+    function isValidInviteSelfJoin(wsId) {
+      let code = resource.data.inviteCode;
+      let invitePath = /databases/$(database)/documents/invites/$(code);
+      let invite = get(invitePath).data;
+      let memberDiff = request.resource.data.members.diff(resource.data.members);
+      return !(request.auth.uid in resource.data.memberUids) &&
+        !(request.auth.uid in resource.data.members) &&
+        'inviteCode' in resource.data &&
+        isValidInviteCode(resource.data.inviteCode) &&
+        exists(invitePath) &&
+        invite.wsId == wsId &&
+        invite.role in ['editor', 'viewer'] &&
+        (!('expiresAt' in invite) ||
+          (invite.expiresAt is number && invite.expiresAt > request.time.toMillis())) &&
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['members', 'memberUids', 'memberProfiles', 'updatedAt']) &&
+        memberDiff.affectedKeys().hasOnly([request.auth.uid]) &&
+        memberDiff.addedKeys().hasOnly([request.auth.uid]) &&
+        memberDiff.removedKeys().size() == 0 &&
+        request.resource.data.members[request.auth.uid] == invite.role &&
+        request.resource.data.memberUids.size() == resource.data.memberUids.size() + 1 &&
+        request.resource.data.memberUids.hasAll(resource.data.memberUids) &&
+        request.auth.uid in request.resource.data.memberUids &&
+        isValidSelfJoinProfiles(invite.role);
+    }
+
+    function isValidItemData(val) {
+      return (val is string && val.size() <= 500000) ||
+        (val is map && val.size() <= 100);
+    }
+
+    function isValidWorkspaceItem(data, itemId) {
+      return hasOnlyAllowedFields([
+          'id',
+          'kind',
+          'title',
+          'data',
+          'updatedAt',
+          'updatedBy',
+          'updatedByName',
+          'deleted'
+        ]) &&
+        hasRequiredFields([
+          'id',
+          'kind',
+          'title',
+          'updatedAt',
+          'updatedBy',
+          'updatedByName'
+        ]) &&
+        isValidString(data.id, 1, 128) &&
+        data.id == itemId &&
+        isValidString(data.kind, 1, 40) &&
+        isValidString(data.title, 0, 200) &&
+        (!('data' in data) || isValidItemData(data.data)) &&
+        isTimeValue(data.updatedAt) &&
+        isValidString(data.updatedBy, 1, 128) &&
+        isValidString(data.updatedByName, 0, 100) &&
+        (!('deleted' in data) || data.deleted is bool);
+    }
+
+    function isValidActivity(data) {
+      return hasOnlyAllowedFields([
+          'kind',
+          'summary',
+          'actorUid',
+          'actorName',
+          'targetId',
+          'createdAt'
+        ]) &&
+        hasRequiredFields([
+          'kind',
+          'summary',
+          'actorUid',
+          'actorName',
+          'createdAt'
+        ]) &&
+        isValidString(data.kind, 1, 40) &&
+        isValidString(data.summary, 1, 300) &&
+        isValidString(data.actorUid, 1, 128) &&
+        isValidString(data.actorName, 0, 100) &&
+        (!('targetId' in data) || isValidString(data.targetId, 0, 128)) &&
+        isTimeValue(data.createdAt);
+    }
+
+    function isValidInvite(data) {
+      return hasOnlyAllowedFields([
+          'wsId',
+          'workspaceName',
+          'role',
+          'createdBy',
+          'createdAt',
+          'expiresAt'
+        ]) &&
+        hasRequiredFields([
+          'wsId',
+          'workspaceName',
+          'role',
+          'createdBy',
+          'createdAt'
+        ]) &&
+        isValidString(data.wsId, 1, 128) &&
+        isValidString(data.workspaceName, 1, 100) &&
+        data.role in ['editor', 'viewer'] &&
+        isValidString(data.createdBy, 1, 128) &&
+        isTimeValue(data.createdAt) &&
+        (!('expiresAt' in data) || (data.expiresAt is number && data.expiresAt > 0));
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // 1. User profiles (contains PII email -> strictly owner-only)
+    match /users/{uid} {
+      allow get: if isOwner(uid);
+      allow list: if false;
+      allow create: if isOwner(uid) && isValidUser(request.resource.data, uid);
+      allow update: if isOwner(uid) &&
+        isValidUser(request.resource.data, uid) &&
+        areImmutableFieldsUnchanged(['uid']);
+      allow delete: if false;
+    }
+
+    // 2. Shared collaboration workspaces
+    match /workspaces/{wsId} {
+      allow get: if isAuthenticated() &&
+        request.auth.uid in resource.data.memberUids;
+      allow list: if isAuthenticated() &&
+        request.auth.uid in resource.data.memberUids;
+      allow create: if isAuthenticated() &&
+        isValidWorkspace(request.resource.data) &&
+        request.resource.data.ownerUid == request.auth.uid &&
+        request.resource.data.members.size() == 1 &&
+        request.resource.data.members[request.auth.uid] == 'owner' &&
+        request.resource.data.memberUids == [request.auth.uid] &&
+        (!('memberProfiles' in request.resource.data) ||
+          request.resource.data.memberProfiles.keys().hasOnly([request.auth.uid]));
+      allow update: if isAuthenticated() &&
+        isValidWorkspace(request.resource.data) &&
+        (
+          // Owner can update workspace fields, but not ownerUid or createdAt,
+          // and must retain the 'owner' role.
+          (isWorkspaceOwnerDoc(resource.data) &&
+           areImmutableFieldsUnchanged(['ownerUid', 'createdAt']) &&
+           request.resource.data.members[request.auth.uid] == 'owner') ||
+          // Editors can only update workspace metadata fields.
+          (isWorkspaceEditorDoc(resource.data) &&
+           request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['name', 'driveFolderUrl', 'updatedAt'])) ||
+          // Self-join via a matching, valid, non-expired invite doc.
+          isValidInviteSelfJoin(wsId)
+        );
+      allow delete: if isAuthenticated() && isWorkspaceOwnerDoc(resource.data);
+
+      // 3. Shared board columns, cards, folders, notes, canvases, file index
+      match /items/{itemId} {
+        allow read: if isWorkspaceMember(wsId);
+        allow create: if isWorkspaceEditor(wsId) &&
+          isValidWorkspaceItem(request.resource.data, itemId) &&
+          request.resource.data.updatedBy == request.auth.uid;
+        allow update: if isWorkspaceEditor(wsId) &&
+          isValidWorkspaceItem(request.resource.data, itemId) &&
+          request.resource.data.updatedBy == request.auth.uid &&
+          areImmutableFieldsUnchanged(['id']);
+        allow delete: if isWorkspaceEditor(wsId);
+      }
+
+      // 4. Append-only team activity feed (immutable audit log)
+      match /activity/{actId} {
+        allow read: if isWorkspaceMember(wsId);
+        allow create: if isWorkspaceEditor(wsId) &&
+          isValidActivity(request.resource.data) &&
+          request.resource.data.actorUid == request.auth.uid;
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+
+    // 5. Invite lookup documents (no enumeration; owner-managed)
+    match /invites/{code} {
+      allow get: if isAuthenticated();
+      allow list: if false;
+      allow create: if isAuthenticated() &&
+        isValidInviteCode(code) &&
+        isValidInvite(request.resource.data) &&
+        request.resource.data.createdBy == request.auth.uid &&
+        isWorkspaceOwner(request.resource.data.wsId);
+      allow update: if isAuthenticated() &&
+        isValidInvite(request.resource.data) &&
+        isWorkspaceOwner(resource.data.wsId) &&
+        areImmutableFieldsUnchanged(['wsId', 'createdBy', 'createdAt']);
+      allow delete: if isAuthenticated() &&
+        isWorkspaceOwner(resource.data.wsId);
+    }
+
+    // 6. Default deny all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
