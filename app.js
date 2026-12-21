@@ -1,4 +1,4 @@
-import * as db from './db.js?v=8';
+import * as db from './db.js?v=9';
 import * as pv from './preview.js?v=7';
 import * as collab from './collab.js?v=8';
 import * as rn from './rename.js?v=1';
@@ -7448,6 +7448,7 @@ async function storagePanelHTML() {
         <p class="stor-note">新加入的文件直接写进这个文件夹，容量 = 这块硬盘的剩余空间；在资源管理器里也能看到这些文件。请不要手动改名或删除「${db.FOLDER_SUB}」里的文件。</p>
         <div class="stor-act">
           ${perm === 'granted' ? '' : '<button type="button" class="btn primary" data-st="grant">授权访问</button>'}
+          ${perm === 'granted' ? '<button type="button" class="btn" data-st="relink">从文件夹找回未收录文件</button>' : ''}
           ${st.idbCount ? `<button type="button" class="btn" data-st="migrate">把浏览器里的 ${st.idbCount} 个文件也移过来</button>` : ''}
           <button type="button" class="btn" data-st="pick">更换文件夹</button>
           <button type="button" class="btn ghost" data-st="stop">停止使用（搬回浏览器）</button>
@@ -7475,6 +7476,7 @@ async function storageInfo() {
     if (act === 'persist') { await requestPersist(); return paint(); }
     if (act === 'grant') { await db.dirPermission(true); refreshStatus(); queueThumbs(); return paint(); }
     if (act === 'pick') { close(); return pickStorageFolder(); }
+    if (act === 'relink') { close(); return relinkFromFolder(); }
     if (act === 'migrate') { close(); return migrateFolder(); }
     if (act === 'stop') { close(); return stopFolder(); }
   };
@@ -7491,6 +7493,92 @@ async function pickStorageFolder() {
   toast(`以后加入的文件会存到「${h.name}/${db.FOLDER_SUB}」`);
   const st = await db.storageStats();
   if (st.idbCount && await confirmBox({ title: `把浏览器里现有的 ${st.idbCount} 个文件（${fmtSize(st.idbBytes)}）也移过去？`, body: '每个文件写入文件夹并核对大小无误后，才会从浏览器里删除，释放浏览器空间。', ok: '开始迁移' })) await migrateFolder();
+  try {
+    const scan = await db.scanExternalFolder();
+    if (scan.unlinked.length) await relinkFromFolder(scan);
+  } catch {}
+}
+function inferExtCategory(name = '') {
+  const dot = name.lastIndexOf('.');
+  const ext = dot >= 0 ? name.slice(dot).toLowerCase() : '';
+  if (ext === '.pdf') return 'PDF 文档';
+  if (ext === '.doc' || ext === '.docx') return 'Word 文档';
+  if (ext === '.mp4' || ext === '.mov' || ext === '.webm' || ext === '.mkv') return '视频';
+  if (ext === '.png' || ext === '.jpg' || ext === '.jpeg' || ext === '.webp' || ext === '.gif') return '图片';
+  if (ext === '.zip' || ext === '.rar' || ext === '.7z') return '压缩包';
+  return '其他文件';
+}
+function inferMimeFromName(name = '', fallback = '') {
+  if (fallback) return fallback;
+  const dot = name.lastIndexOf('.');
+  const ext = dot >= 0 ? name.slice(dot).toLowerCase() : '';
+  const map = {
+    '.pdf': 'application/pdf',
+    '.doc': 'application/msword',
+    '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif',
+    '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm',
+    '.zip': 'application/zip',
+  };
+  return map[ext] || 'application/octet-stream';
+}
+async function relinkFromFolder(preScan = null) {
+  if (!(await ensureAccess())) return;
+  const scan = preScan || await db.scanExternalFolder();
+  if (!scan.unlinked.length) return toast(`文件夹里共有 ${scan.total} 个文件，已全部在方寸中，没有未收录文件`);
+  const totalBytes = scan.unlinked.reduce((s, f) => s + (f.size || 0), 0);
+  const ok = await confirmBox({
+    title: `发现 ${scan.unlinked.length} 个未收录文件（${fmtSize(totalBytes)}）`,
+    body: '这些文件可能来自清理浏览器缓存前的方寸资料库。将直接按原文件重建「云仓库」卡片并自动分类（零拷贝，不占用额外硬盘空间）。',
+    ok: '立即找回',
+  });
+  if (!ok) return;
+  const t = toast(`正在找回 0/${scan.unlinked.length}…`, { sticky: true });
+  try {
+    // 为每个文件类型复用或创建一个「云仓库」分区（shelf）
+    const catNames = [...new Set(scan.unlinked.map((f) => inferExtCategory(f.name)))];
+    const shelfByCat = new Map();
+    const existingShelves = areasOf('shelf');
+    let shelfOrder = existingShelves.length ? Math.max(...existingShelves.map((s) => s.order || 0)) + 1024 : 1024;
+    const newShelves = [];
+    for (const cat of catNames) {
+      const hit = existingShelves.find((s) => s.title === cat);
+      if (hit) {
+        shelfByCat.set(cat, hit.id);
+      } else {
+        const s = { id: uid(), kind: 'shelf', title: cat, order: shelfOrder };
+        shelfOrder += 1024;
+        newShelves.push(s);
+        shelfByCat.set(cat, s.id);
+      }
+    }
+    if (newShelves.length) await db.putMany('columns', newShelves);
+    const fallbackShelfId = existingShelves[0]?.id || newShelves[0]?.id || 'store-main';
+
+    let order = Date.now();
+    const created = await db.relinkExternalFiles(scan.unlinked, (item) => ({
+      id: uid(),
+      kind: 'file',
+      name: item.name,
+      mime: inferMimeFromName(item.name, item.type),
+      size: item.size,
+      columnId: shelfByCat.get(inferExtCategory(item.name)) || fallbackShelfId,
+      order: order++,
+      createdAt: item.lastModified || Date.now(),
+      updatedAt: item.lastModified || Date.now(),
+      note: '',
+    }), (i, n) => t.set(`正在找回 ${i}/${n}…`));
+    t.close();
+    await load();
+    refreshStatus();
+    state.view = STORE;
+    render();
+    queueThumbs();
+    toast(`已成功找回 ${created.length} 个文件到「云仓库」`);
+  } catch (e) {
+    t.close();
+    toast(`找回失败：${e.message || e}`, { error: true });
+  }
 }
 async function migrateFolder() {
   if (!(await ensureAccess())) return;

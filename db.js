@@ -120,6 +120,56 @@ export async function getBlob(id) {
 }
 export async function isExternal(id) { return !!(await getRec(id))?.ext; }
 
+/** 扫描当前外部存储文件夹（工作台文件/）里尚未在数据库建立索引的文件，用于清缓存后零拷贝找回 */
+export async function scanExternalFolder() {
+  const fd = await filesDir();
+  const known = new Set();
+  const blobs = await getAll('blobs');
+  for (const b of blobs) {
+    if (b?.ext) known.add(b.ext);
+  }
+  const unlinked = [];
+  let total = 0;
+  for await (const [fname, handle] of fd.entries()) {
+    if (handle.kind !== 'file') continue;
+    total++;
+    if (known.has(fname)) continue;
+    try {
+      const f = await handle.getFile();
+      const origName = fname.replace(/^[0-9a-f]{8}__/, '') || fname;
+      unlinked.push({ ext: fname, name: origName, size: f.size, type: f.type || '', lastModified: f.lastModified || Date.now() });
+    } catch {}
+  }
+  return { total, unlinked };
+}
+
+/** 将外部存储文件夹中的未索引文件直接登记为卡片 + ext 引用（零拷贝，不占额外硬盘空间） */
+export async function relinkExternalFiles(items, makeCard, onProgress) {
+  const BATCH = 500;
+  const created = [];
+  for (let i = 0; i < items.length; i += BATCH) {
+    const slice = items.slice(i, i + BATCH);
+    const cards = [];
+    const blobs = [];
+    for (const item of slice) {
+      const card = makeCard(item);
+      cards.push(card);
+      blobs.push({ id: card.id, ext: item.ext, type: card.mime || item.type || '', size: item.size });
+    }
+    await tx(['cards', 'blobs'], 'readwrite', (t) => {
+      const cs = t.objectStore('cards');
+      const bs = t.objectStore('blobs');
+      for (let j = 0; j < cards.length; j++) {
+        cs.put(cards[j]);
+        bs.put(blobs[j]);
+      }
+    }, { relaxed: true });
+    created.push(...cards);
+    onProgress?.(Math.min(i + slice.length, items.length), items.length);
+  }
+  return created;
+}
+
 /** 批量读取文件内容：合并 IndexedDB 查询并对文件夹读取做有界并发 */
 export async function getBlobsBatch(ids = [], { concurrency = 6, onProgress } = {}) {
   const out = new Map();
