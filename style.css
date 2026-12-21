@@ -534,10 +534,31 @@ body.canvas-maximized .comments-popover { left: 16px; }
   border-color: color-mix(in srgb, var(--ok) 40%, var(--border));
   color: var(--text);
 }
+.canvas-workspace-head .collab-btn.auto-live {
+  padding: 0 9px;
+  font-size: 12px;
+  letter-spacing: .01em;
+}
+.canvas-workspace-head .collab-btn.auto-live > svg { display: none; }
 .canvas-workspace-head .collab-btn.live .collab-dot {
   background: var(--ok);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 25%, transparent);
   animation: collabPulse 2s infinite;
+}
+#canvasShareBtn.is-shared {
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface-2));
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  color: var(--accent);
+}
+.cp-cloud-status {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 11.5px; color: var(--text-2);
+  padding: 4px 8px; border-radius: 6px;
+  background: color-mix(in srgb, var(--ok) 10%, var(--surface-2));
+  border: 1px solid color-mix(in srgb, var(--ok) 24%, transparent);
+}
+.cp-cloud-status i {
+  width: 6px; height: 6px; border-radius: 50%; background: var(--ok); display: inline-block;
 }
 .collab-room-tag {
   font: 600 11px/1.2 ui-monospace, SFMono-Regular, Consolas, monospace;

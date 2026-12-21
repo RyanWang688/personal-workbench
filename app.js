@@ -6769,7 +6769,16 @@ function setView(v) {
   if (!isCanvas(v) && document.body.classList.contains('canvas-maximized')) toggleCanvasMax(false);
   state.view = v;
   ls.set('view', v);
-  if (collabSession) setRoomUrlParam(v === collabSession.canvasId ? collabSession.roomId : '');
+  if (collabSession && !collabSession.autoShared) setRoomUrlParam(v === collabSession.canvasId ? collabSession.roomId : '');
+  if (isCanvas(v)) ensureAutoCanvasCollab(v);
+  else if (collabSession?.autoShared) {
+    stopCollabTabLease();
+    collabSession.stop();
+    collabSession = null;
+    followPeerId = null;
+    renderCollabUI();
+    renderCollabOverlay();
+  }
 }
 
 // ---------- 预览 ----------
@@ -9515,7 +9524,11 @@ function buildCanvasSnapshot(canvasId = collabSession?.canvasId) {
 }
 
 function scheduleCollabSync() {
-  if (!collabSession || collabSession.joining || isCollabSuppressed()) return;
+  if (isCollabSuppressed()) return;
+  if (isCanvas(state.view) && shareMap[`canvas:${state.view}`]) {
+    scheduleSharedCanvasCloudSave(state.view);
+  }
+  if (!collabSession || collabSession.joining) return;
   clearTimeout(collabSyncTimer);
   collabSyncTimer = setTimeout(() => {
     if (!collabSession || collabSession.joining || isCollabSuppressed()) return;
@@ -9988,11 +10001,15 @@ function renderCollabOverlay() {
 
 function renderCollabUI() {
   const btn = $('#collabBtn'), txt = $('#collabBtnText'), avs = $('#collabAvatars'), fbar = $('#collabFollowBar');
+  const shareBtn = $('#canvasShareBtn'), shareTxt = $('#canvasShareBtnText');
+  const isSharedCanvas = isCanvas(state.view) && Boolean(shareMap[`canvas:${state.view}`]);
+  if (shareBtn) shareBtn.classList.toggle('is-shared', isSharedCanvas);
+  if (shareTxt) shareTxt.textContent = isSharedCanvas ? '已共享' : '共享画板';
   if (!btn || !txt || !avs) return;
   const active = collabSession && isCanvas(state.view) && state.view === collabSession.canvasId;
   if (!active) {
-    btn.classList.remove('live');
-    txt.innerHTML = '多人协作';
+    btn.classList.remove('live', 'auto-live');
+    txt.innerHTML = isSharedCanvas ? '连接中…' : '多人协作';
     avs.innerHTML = '';
     if (fbar) fbar.hidden = true;
     return;
@@ -10000,7 +10017,14 @@ function renderCollabUI() {
   const st = collabSession.getStatus();
   const peers = st.peers;
   btn.classList.add('live');
-  txt.textContent = `协作中 · ${st.totalOnline}人`;
+  const autoLive = Boolean(collabSession.autoShared || isSharedCanvas);
+  btn.classList.toggle('auto-live', autoLive);
+  txt.textContent = autoLive
+    ? (st.totalOnline > 1 ? `${st.totalOnline}人在线` : '实时同步')
+    : `协作中 · ${st.totalOnline}人`;
+  btn.title = autoLive
+    ? '已自动开启实时光标与无延迟同步（点击调整昵称、颜色或定位同伴）'
+    : '开启或管理多人实时协作';
 
   const selfInit = collabInitial(st.self.name || '我');
   const avList = [
@@ -10107,27 +10131,41 @@ function renderCollabPopover() {
 
   const peersHTML = buildCollabPeersListHTML(st);
 
+  const isAutoShared = Boolean(collabSession?.autoShared || shareMap[`canvas:${state.view}`]);
+  const sharedWsId = isCanvas(state.view) ? shareMap[`canvas:${state.view}`] : '';
+  const sharedWs = sharedWsId ? (teamState.activeWsId === sharedWsId ? teamState.activeWs : teamState.workspaces.find((w) => w.id === sharedWsId)) : null;
+  const sharedInvUrl = sharedWs?.inviteCode ? team.buildInviteUrl(sharedWs.inviteCode) : '';
+
   pop.innerHTML = `<div class="cp-head">
-      <h3>多人实时协作</h3>
+      <h3>${isAutoShared ? '实时协作与光标' : '多人实时协作'}</h3>
       <span class="cp-badge">● 在线 ${st.totalOnline} 人</span>
     </div>
     <div class="cp-room-box">
-      <p class="cp-room-sub">协作已开启 · 直接复制浏览器网址或点击下方按钮分享给同伴，对方打开网页即可实时同步当前画布内容与光标。</p>
-      <div class="cp-room-actions">
-        <button type="button" class="btn primary" data-collab-act="copy-link">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>
-          <span>复制协作邀请</span>
-        </button>
-      </div>
+      ${isAutoShared
+        ? `<div class="cp-cloud-status"><i></i><span>已随共享自动开启 · 实时光标与云端保存同步中</span></div>
+           <div class="cp-room-actions" style="margin-top:8px">
+             ${sharedInvUrl ? `<button type="button" class="btn primary" data-collab-act="copy-shared-link">
+               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>
+               <span>复制画板邀请链接</span>
+             </button>` : ''}
+             <button type="button" class="btn ghost" data-collab-act="open-share">管理权限</button>
+           </div>`
+        : `<p class="cp-room-sub">协作已开启 · 直接复制浏览器网址或点击下方按钮分享给同伴，对方打开网页即可实时同步当前画布内容与光标。</p>
+           <div class="cp-room-actions">
+             <button type="button" class="btn primary" data-collab-act="copy-link">
+               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>
+               <span>复制协作邀请</span>
+             </button>
+           </div>`}
     </div>
     ${profileSec}
     <div class="cp-sec">
       <div class="cp-label"><span class="cp-peers-count">在线成员（${st.totalOnline}）</span><span>点击定位或跟随视角</span></div>
       <ul class="cp-peers">${peersHTML}</ul>
     </div>
-    <div class="cp-foot">
+    ${isAutoShared ? '' : `<div class="cp-foot">
       <button type="button" class="btn danger-ghost" data-collab-act="leave">结束多人协作</button>
-    </div>`;
+    </div>`}`;
 }
 
 function toggleCollabPopover(force) {
@@ -10214,8 +10252,8 @@ function stopCollabTabLease() {
 }
 window.addEventListener('beforeunload', stopCollabTabLease);
 
-async function startCollabRoom(customRoomId = '', { autoCopy = true, quiet = false, isJoining = false } = {}) {
-  let cvId = isCanvas(state.view) ? state.view : canvases()[0]?.id;
+async function startCollabRoom(customRoomId = '', { autoCopy = true, quiet = false, isJoining = false, autoShared = false, canvasId = '', syncUrl = true } = {}) {
+  let cvId = canvasId || (isCanvas(state.view) ? state.view : canvases()[0]?.id);
   if (!cvId) {
     const a = { id: uid(), kind: 'canvas', title: '协作画布', order: 0, shapes: [], links: [] };
     await saveArea(a);
@@ -10223,7 +10261,7 @@ async function startCollabRoom(customRoomId = '', { autoCopy = true, quiet = fal
     invalidateIndexes();
     cvId = a.id;
   }
-  if (state.view !== cvId) {
+  if (!autoShared && state.view !== cvId) {
     setView(cvId);
     render();
   }
@@ -10286,8 +10324,10 @@ async function startCollabRoom(customRoomId = '', { autoCopy = true, quiet = fal
     },
   });
 
+  collabSession.autoShared = Boolean(autoShared);
+  collabSession.wsId = autoShared ? (shareMap[`canvas:${cvId}`] || '') : '';
   await collabSession.start();
-  setRoomUrlParam(collabSession.roomId);
+  if (syncUrl) setRoomUrlParam(collabSession.roomId);
   renderCollabUI();
   if (!$('#collabPopover').hidden) renderCollabPopover();
   renderCollabOverlay();
@@ -10396,6 +10436,14 @@ $('#canvasWorkspace').addEventListener('click', async (e) => {
     await startCollabRoom('', { autoCopy: true, isJoining: false });
   } else if (act === 'copy-link' && collabSession) {
     await copyTextWithToast(getInviteMessage(collabSession.roomId), '✓ 协作邀请已复制，发给同伴打开即可进入画布');
+  } else if (act === 'copy-shared-link') {
+    const wsId = isCanvas(state.view) ? shareMap[`canvas:${state.view}`] : '';
+    const ws = wsId ? (teamState.activeWsId === wsId ? teamState.activeWs : teamState.workspaces.find((w) => w.id === wsId)) : null;
+    if (ws?.inviteCode) await copyTextWithToast(team.buildInviteUrl(ws.inviteCode), '✓ 画板专属邀请链接已复制');
+  } else if (act === 'open-share') {
+    toggleCollabPopover(false);
+    const cv = area(state.view);
+    if (cv) openResourceShareModal({ resourceType: 'canvas', resourceId: cv.id, title: cv.title || '画板' });
   } else if (act === 'leave') {
     leaveCollabRoom();
   }
@@ -11699,6 +11747,45 @@ function updateTeamChip() {
 const RTYPE_LABEL = { board: '看板', folder: '项目区', canvas: '画板' };
 const shareMap = ls.get('resourceShareMap', {}) || {};
 const saveShareMap = () => ls.set('resourceShareMap', shareMap);
+let sharedCanvasCloudTimer = 0;
+
+function collabRoomForCanvasWs(wsId) {
+  const clean = String(wsId || '').toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 24);
+  return clean.length >= 2 ? `fc-${clean}` : '';
+}
+
+function ensureAutoCanvasCollab(cvId) {
+  if (!cvId || !isCanvas(cvId)) return;
+  const wsId = shareMap[`canvas:${cvId}`];
+  if (!wsId) return;
+  const roomId = collabRoomForCanvasWs(wsId);
+  if (!roomId) return;
+  if (collabSession && collabSession.canvasId === cvId && collabSession.roomId === roomId) {
+    collabSession.autoShared = true;
+    collabSession.wsId = wsId;
+    renderCollabUI();
+    return;
+  }
+  // 正在手动房间中且不是同一画布时，不打断用户
+  if (collabSession && !collabSession.autoShared && collabSession.canvasId !== cvId) return;
+  startCollabRoom(roomId, { autoCopy: false, quiet: true, isJoining: false, autoShared: true, canvasId: cvId, syncUrl: false }).catch(() => {});
+}
+
+function scheduleSharedCanvasCloudSave(cvId) {
+  if (!cvId || !isCanvas(cvId)) return;
+  const wsId = shareMap[`canvas:${cvId}`];
+  if (!wsId || !teamState.user || !team.isInitialized()) return;
+  const ws = teamState.activeWsId === wsId ? teamState.activeWs : teamState.workspaces.find((w) => w.id === wsId);
+  const role = ws?.members?.[teamState.user.uid];
+  if (role !== 'owner' && role !== 'editor') return;
+  clearTimeout(sharedCanvasCloudTimer);
+  sharedCanvasCloudTimer = setTimeout(() => {
+    sharedCanvasCloudTimer = 0;
+    const cv = area(cvId);
+    if (!cv || !shareMap[`canvas:${cvId}`]) return;
+    pushScopedResource(wsId, { resourceType: 'canvas', resourceId: cvId, title: cv.title || '画板' }, { silent: true });
+  }, 1200);
+}
 
 function collectScopedRecords(resourceType, resourceId) {
   const cols = [];
@@ -11728,11 +11815,15 @@ function collectScopedRecords(resourceType, resourceId) {
   return { cols, cards };
 }
 
-async function pushScopedResource(wsId, { resourceType, resourceId, title }) {
-  const role = teamState.activeWs?.members?.[teamState.user?.uid];
-  if (role !== 'owner' && role !== 'editor') return toast('你当前是只读成员，无法推送修改', { error: true });
+async function pushScopedResource(wsId, { resourceType, resourceId, title }, { silent = false } = {}) {
+  const ws = teamState.activeWsId === wsId ? teamState.activeWs : teamState.workspaces.find((w) => w.id === wsId);
+  const role = ws?.members?.[teamState.user?.uid];
+  if (role !== 'owner' && role !== 'editor') {
+    if (!silent) toast('你当前是只读成员，无法推送修改', { error: true });
+    return;
+  }
   const { cols, cards } = collectScopedRecords(resourceType, resourceId);
-  const t = toast(`正在同步${RTYPE_LABEL[resourceType] || '项目'}「${title}」…`, { sticky: true });
+  const t = silent ? null : toast(`正在同步${RTYPE_LABEL[resourceType] || '项目'}「${title}」…`, { sticky: true });
   try {
     await team.upsertSharedItem(wsId, {
       id: '__meta__',
@@ -11745,23 +11836,27 @@ async function pushScopedResource(wsId, { resourceType, resourceId, title }) {
     for (const col of cols) {
       await team.upsertSharedItem(wsId, { id: `col_${col.id}`, kind: 'column-rec', title: col.title || col.kind || '区域', data: col });
       done++;
-      if (done % 10 === 0 || done === total) t.set(`正在同步 ${done}/${total}…`);
+      if (t && (done % 10 === 0 || done === total)) t.set(`正在同步 ${done}/${total}…`);
     }
     for (const card of cards) {
       await team.upsertSharedItem(wsId, { id: `card_${card.id}`, kind: 'card-rec', title: card.name || card.title || '卡片', data: card });
       done++;
-      if (done % 20 === 0 || done === total) t.set(`正在同步 ${done}/${total}…`);
+      if (t && (done % 20 === 0 || done === total)) t.set(`正在同步 ${done}/${total}…`);
     }
-    await team.logActivity(wsId, {
-      kind: resourceType,
-      summary: `${teamState.user.displayName || teamState.user.email || '协作者'} 同步了${RTYPE_LABEL[resourceType] || ''}「${title}」（${cards.length} 项）`,
-      targetId: resourceId,
-    });
-    t.close();
-    toast(`已同步「${title}」（仅限此项，共 ${cols.length} 个结构与 ${cards.length} 张卡片）`);
+    if (!silent) {
+      await team.logActivity(wsId, {
+        kind: resourceType,
+        summary: `${teamState.user.displayName || teamState.user.email || '协作者'} 同步了${RTYPE_LABEL[resourceType] || ''}「${title}」（${cards.length} 项）`,
+        targetId: resourceId,
+      });
+      t.close();
+      toast(`已同步「${title}」（仅限此项，共 ${cols.length} 个结构与 ${cards.length} 张卡片）`);
+    }
   } catch (e) {
-    t.close();
-    toast(`同步失败：${e?.message || e}`, { error: true });
+    if (t) {
+      t.close();
+      toast(`同步失败：${e?.message || e}`, { error: true });
+    }
   }
 }
 
@@ -11817,6 +11912,9 @@ async function activateTeamWorkspace(wsId, { jumpOnMeta = false } = {}) {
         jumped = true;
         shareMap[`${meta.resourceType}:${meta.resourceId}`] = wsId;
         saveShareMap();
+        if (meta.resourceType === 'canvas' && state.view === meta.resourceId) {
+          ensureAutoCanvasCollab(meta.resourceId);
+        }
       }
       teamState.repainter?.();
     },
@@ -11952,6 +12050,7 @@ async function openResourceShareModal({ resourceType, resourceId, title }) {
         teamState.workspaces = await team.listMyWorkspaces();
         await activateTeamWorkspace(ws.id);
         await pushScopedResource(ws.id, { resourceType, resourceId, title });
+        if (resourceType === 'canvas') ensureAutoCanvasCollab(resourceId);
         paint();
       } catch (err) {
         toast(`创建共享失败：${err?.message || err}`, { error: true });
@@ -11991,7 +12090,12 @@ async function ensureTeamInit() {
       onAuthChange: async (user) => {
         teamState.user = user;
         if (user) {
+          if (user.displayName) {
+            const cur = getCollabProfile();
+            if (/^设计师\s+\d+$/.test(cur.name)) saveCollabProfile({ name: user.displayName });
+          }
           teamState.workspaces = await team.listMyWorkspaces().catch(() => []);
+          if (isCanvas(state.view)) ensureAutoCanvasCollab(state.view);
           if (teamState.pendingJoinCode) {
             const code = teamState.pendingJoinCode;
             teamState.pendingJoinCode = '';
@@ -12272,6 +12376,7 @@ window.addEventListener('hashchange', () => { handleQuickNoteHash(); });
     addReposFromLink();
     await initCollabFromUrl();
     await initTeamFromUrl();
+    if (isCanvas(state.view)) ensureAutoCanvasCollab(state.view);
     await sweepExpired();
     setInterval(sweepExpired, 3600e3);
   } catch (e) {
