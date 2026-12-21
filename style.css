@@ -3401,3 +3401,72 @@ body.quicknote-app .ne-b-h3 .ne-ce,
   .acct-btn.signed-in { padding: 3px; }
   .invite-top-btn { padding: 0 9px; }
 }
+
+/* ---------- 多看板切换栏 & 单项隔离共享提示 ---------- */
+.board { display: flex; flex-direction: column; }
+.board-tabs-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 18px 0;
+  flex: none;
+  flex-wrap: wrap;
+}
+.board-tabs-list { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.board-tab {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--dur-fast) var(--ease-smooth), border-color var(--dur-fast) var(--ease-smooth), color var(--dur-fast) var(--ease-smooth);
+}
+.board-tab:hover { background: var(--surface-2); color: var(--text); }
+.board-tab.on { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 55%, transparent); color: var(--accent); font-weight: 600; }
+.board-tab-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px dashed var(--border);
+  background: transparent;
+  color: var(--text-3);
+  font-size: 12px;
+  cursor: pointer;
+}
+.board-tab-add:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.board-tab-add svg { width: 13px; height: 13px; }
+.board-share-btn { height: 30px; padding: 0 11px; font-size: 12.5px; border-radius: 8px; }
+.board-share-btn svg { width: 14px; height: 14px; }
+.board-cols-row { display: flex; align-items: flex-start; gap: 14px; padding: 12px 18px 20px; flex: 1; min-height: 0; overflow-x: auto; overflow-y: hidden; }
+.tm-scope-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ok) 10%, var(--surface-2));
+  border: 1px solid color-mix(in srgb, var(--ok) 28%, transparent);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.tm-scope-banner svg { width: 15px; height: 15px; color: var(--ok); flex: none; }
+.tm-role-sel {
+  height: 28px;
+  padding: 0 6px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+}

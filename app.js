@@ -36,6 +36,7 @@ const ls = {
 const state = {
   areas: [], cards: [], query: '', urls: new Map(), dragId: null,
   view: ls.get('view', BOARD), zone: ls.get('zone', 'drafts'), cams: ls.get('cams', {}),
+  boardId: ls.get('activeBoard', 'default-board'),
   fresh: new Set(), // 新加入的卡片，渲染时播放入场动画
   listLimits: new Map(), // 列表区域当前渲染上限（按区域窗口化渲染，避免千卡级 DOM 卡顿）
   folderLimits: new Map(), // 文件夹网格当前渲染上限（避免百文件夹级 DOM 卡顿）
@@ -241,7 +242,8 @@ async function saveArea(a) {
 
 async function ensureDefaults() {
   const add = [];
-  if (!columns().length) ['收件箱', '进行中', '已完成'].forEach((title, i) => add.push({ id: uid(), kind: 'column', title, order: i * 1024 }));
+  if (!areasOf('board').length) add.push({ id: 'default-board', kind: 'board', title: '主看板', order: 0 });
+  if (!columns().length) ['收件箱', '进行中', '已完成'].forEach((title, i) => add.push({ id: uid(), kind: 'column', boardId: 'default-board', title, order: i * 1024 }));
   if (!zones().length) {
     add.push({ id: 'materials', kind: 'zone', title: '素材区', order: 0, desc: '常用素材：图片、模板、参考资料，随时拖到看板或画布上使用。' });
     add.push({ id: 'drafts', kind: 'zone', title: '草稿区', order: 1024, desc: '暂时不用的东西放这里，不会丢，随时拖回去。' });
@@ -937,11 +939,50 @@ function renderCanvasDirectory() {
     </li></ul>`;
   loadThumbs();
 }
+const boards = () => areasOf('board');
+const currentBoardId = () => {
+  const list = boards();
+  if (!list.length) return 'default-board';
+  if (state.boardId && list.some((b) => b.id === state.boardId)) return state.boardId;
+  return list[0].id;
+};
+const boardColumns = (bid = currentBoardId()) => columns().filter((c) => (c.boardId || 'default-board') === bid);
+
+async function createBoardPrompt() {
+  const title = await prompt({ title: '新建项目看板', placeholder: '例如：A公司项目、Q1 交付…', ok: '创建' });
+  if (!title) return;
+  const list = boards();
+  const b = { id: uid(), kind: 'board', title, order: list.length ? list[list.length - 1].order + 1024 : 0 };
+  const cols = ['待办', '进行中', '已完成'].map((ct, i) => ({ id: uid(), kind: 'column', boardId: b.id, title: ct, order: i * 1024 }));
+  await db.putMany('columns', [b, ...cols]);
+  state.areas.push(b, ...cols);
+  invalidateIndexes();
+  state.boardId = b.id;
+  ls.set('activeBoard', b.id);
+  render();
+  toast(`已创建看板「${title}」，可单独邀请成员查看此看板`);
+}
+
 function renderBoard() {
   const board = $('#board');
-  const scroll = board.scrollLeft;
+  const bid = currentBoardId();
+  const curBoard = boards().find((b) => b.id === bid) || { id: bid, title: '主看板' };
+  const cols = boardColumns(bid);
+  const oldRow = $('.board-cols-row', board);
+  const scroll = oldRow ? oldRow.scrollLeft : 0;
   const listScroll = Object.fromEntries($$('.list', board).map((l) => [l.dataset.col, l.scrollTop]));
-  board.innerHTML = columns().map((col) => `
+  const tabsHTML = `
+    <div class="board-tabs-bar" role="toolbar" aria-label="项目看板切换">
+      <div class="board-tabs-list">
+        ${boards().map((b) => `<button type="button" class="board-tab${b.id === bid ? ' on' : ''}" data-action="switch-board" data-bid="${esc(b.id)}">${esc(b.title)}</button>`).join('')}
+        <button type="button" class="board-tab-add" data-action="new-board" title="新建独立项目看板"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>新建看板</button>
+      </div>
+      <button type="button" class="btn primary-soft board-share-btn" data-action="share-resource" data-rtype="board" data-rid="${esc(bid)}" title="单独共享「${esc(curBoard.title)}」（对方看不到其他看板或文件）">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M8.3 13.2 15.7 17.8M15.7 6.2 8.3 10.8"/></svg>
+        <span>共享此看板</span>
+      </button>
+    </div>`;
+  const colsHTML = cols.map((col) => `
     <section class="column" data-col-id="${col.id}">
       <header class="col-head">
         <h2 class="col-title" data-action="rename-area" title="点击重命名">${esc(col.title)}</h2>
@@ -951,7 +992,9 @@ function renderBoard() {
       <div class="list" data-col="${col.id}">${listHTML(col.id, '把文件拖到这里')}</div>
       <div class="col-foot"><button class="add-inline" data-action="add-note-col"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>添加便签</button></div>
     </section>`).join('') + `<button class="add-column" data-action="add-col"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>新建列</button>`;
-  board.scrollLeft = scroll;
+  board.innerHTML = `${tabsHTML}<div class="board-cols-row">${colsHTML}</div>`;
+  const row = $('.board-cols-row', board);
+  if (row) row.scrollLeft = scroll;
   $$('.list', board).forEach((l) => { if (listScroll[l.dataset.col]) l.scrollTop = listScroll[l.dataset.col]; });
 }
 // ---------- 已完成项目（归档文件夹） ----------
@@ -1072,6 +1115,7 @@ function renderFolderPage(el, fid) {
         <button class="btn" data-action="batch-rename-folder" ${own ? '' : 'disabled'} title="逐张预览或按序号一键批量重命名当前文件夹内的文件（F2）"><svg viewBox="0 0 24 24"><path d="M4 20h4L18.5 9.5a2.1 2.1 0 0 0-3-3L5 17v3z"/><path d="m13.5 6.5 3 3"/></svg><span>快速重命名</span></button>
         <button class="btn" data-action="add-subfolder"><svg viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M12 11v5M9.5 13.5h5"/></svg><span>新建子文件夹</span></button>
         <button class="btn" data-action="folder-zip" ${n ? '' : 'disabled'}><svg viewBox="0 0 24 24"><path d="M12 4v11m0 0-4-4m4 4 4-4"/><path d="M5 19h14"/></svg><span>打包下载</span></button>
+        <button class="btn primary-soft" data-action="share-resource" data-rtype="folder" data-rid="${fid}" title="单独共享此项目区（类似 Google Drive，对方只能访问此项目文件夹）">${SHARE_SVG}<span>协作权限</span></button>
         <button class="btn${activeShare?.area.id === fid ? ' on' : ''}" data-action="area-share" data-id="${fid}" ${n ? '' : 'disabled'} title="生成链接，对方打开即可直接从这台电脑下载">${SHARE_SVG}<span>${activeShare?.area.id === fid ? '分享中' : '分享'}</span></button>
         <button class="icon-btn" data-action="folder-menu" aria-label="文件夹设置" aria-haspopup="menu">${DOTS}</button>
       </header>
@@ -6605,6 +6649,7 @@ async function addArea(kind) {
   if (kind === 'folder') { await createFolder(title); return changed(); }
   const list = areasOf(kind);
   const a = { id: uid(), kind, title, order: list.length ? list[list.length - 1].order + 1024 : 0 };
+  if (kind === 'column') a.boardId = currentBoardId();
   await saveArea(a);
   state.areas.push(a);
   if (kind === 'zone') { state.zone = a.id; ls.set('zone', a.id); }
@@ -8966,6 +9011,20 @@ document.addEventListener('click', async (e) => {
     case 'canvas-menu': return menuAnchor === btn ? closeMenu() : areaMenu(btn, area(btn.dataset.id || state.view));
     case 'rename-area': return renameArea(col);
     case 'add-col': return addArea('column');
+    case 'new-board': return createBoardPrompt();
+    case 'switch-board': {
+      const bid = btn.dataset.bid;
+      if (bid) { state.boardId = bid; ls.set('activeBoard', bid); renderBoard(); }
+      return;
+    }
+    case 'share-resource': {
+      const rtype = btn.dataset.rtype;
+      const rid = btn.dataset.rid || (rtype === 'canvas' ? state.view : rtype === 'folder' ? openFolder() : currentBoardId());
+      const title = rtype === 'board'
+        ? (boards().find((b) => b.id === rid)?.title || '看板')
+        : (area(rid)?.title || '项目');
+      return openResourceShareModal({ resourceType: rtype, resourceId: rid, title });
+    }
     case 'add-zone': return addArea('zone');
     case 'add-canvas': return addArea('canvas');
     case 'add-folder': return addArea('folder');
@@ -11637,70 +11696,114 @@ function updateTeamChip() {
   }
 }
 
-async function applySharedItemsToLocal(items = []) {
+const RTYPE_LABEL = { board: '看板', folder: '项目区', canvas: '画板' };
+const shareMap = ls.get('resourceShareMap', {}) || {};
+const saveShareMap = () => ls.set('resourceShareMap', shareMap);
+
+function collectScopedRecords(resourceType, resourceId) {
+  const cols = [];
+  const cards = [];
+  const colIds = new Set();
+  if (resourceType === 'board') {
+    const b = boards().find((x) => x.id === resourceId);
+    if (b) cols.push(b);
+    for (const c of boardColumns(resourceId)) {
+      cols.push(c);
+      colIds.add(c.id);
+    }
+  } else if (resourceType === 'folder') {
+    const root = area(resourceId);
+    if (root) { cols.push(root); colIds.add(root.id); }
+    for (const did of descendantIds(resourceId)) {
+      const df = area(did);
+      if (df) { cols.push(df); colIds.add(df.id); }
+    }
+  } else if (resourceType === 'canvas') {
+    const cv = area(resourceId);
+    if (cv) { cols.push(cv); colIds.add(cv.id); }
+  }
+  for (const card of state.cards) {
+    if (card && !card.deletedAt && colIds.has(card.columnId)) cards.push(card);
+  }
+  return { cols, cards };
+}
+
+async function pushScopedResource(wsId, { resourceType, resourceId, title }) {
+  const role = teamState.activeWs?.members?.[teamState.user?.uid];
+  if (role !== 'owner' && role !== 'editor') return toast('你当前是只读成员，无法推送修改', { error: true });
+  const { cols, cards } = collectScopedRecords(resourceType, resourceId);
+  const t = toast(`正在同步${RTYPE_LABEL[resourceType] || '项目'}「${title}」…`, { sticky: true });
+  try {
+    await team.upsertSharedItem(wsId, {
+      id: '__meta__',
+      kind: 'share-meta',
+      title,
+      data: { resourceType, resourceId, title },
+    });
+    let done = 0;
+    const total = cols.length + cards.length;
+    for (const col of cols) {
+      await team.upsertSharedItem(wsId, { id: `col_${col.id}`, kind: 'column-rec', title: col.title || col.kind || '区域', data: col });
+      done++;
+      if (done % 10 === 0 || done === total) t.set(`正在同步 ${done}/${total}…`);
+    }
+    for (const card of cards) {
+      await team.upsertSharedItem(wsId, { id: `card_${card.id}`, kind: 'card-rec', title: card.name || card.title || '卡片', data: card });
+      done++;
+      if (done % 20 === 0 || done === total) t.set(`正在同步 ${done}/${total}…`);
+    }
+    await team.logActivity(wsId, {
+      kind: resourceType,
+      summary: `${teamState.user.displayName || teamState.user.email || '协作者'} 同步了${RTYPE_LABEL[resourceType] || ''}「${title}」（${cards.length} 项）`,
+      targetId: resourceId,
+    });
+    t.close();
+    toast(`已同步「${title}」（仅限此项，共 ${cols.length} 个结构与 ${cards.length} 张卡片）`);
+  } catch (e) {
+    t.close();
+    toast(`同步失败：${e?.message || e}`, { error: true });
+  }
+}
+
+async function applySharedItemsToLocal(items = [], { jumpOnMeta = false } = {}) {
   if (!items.length) return;
+  let meta = null;
   const cols = [];
   const cards = [];
   for (const it of items) {
     if (!it?.parsedData || it.deleted) continue;
-    if (it.kind === 'column-rec') cols.push(it.parsedData);
+    if (it.id === '__meta__' || it.kind === 'share-meta') meta = it.parsedData;
+    else if (it.kind === 'column-rec') cols.push(it.parsedData);
     else if (it.kind === 'card-rec') cards.push(it.parsedData);
   }
   if (cols.length) await db.putMany('columns', cols);
   if (cards.length) await db.putMany('cards', cards);
   if (cols.length || cards.length) {
     await load();
-    render();
+    if (jumpOnMeta && meta?.resourceType && meta?.resourceId) {
+      if (meta.resourceType === 'board') {
+        state.boardId = meta.resourceId;
+        ls.set('activeBoard', meta.resourceId);
+        setView(BOARD);
+      } else if (meta.resourceType === 'folder') {
+        state.folder = meta.resourceId;
+        setView(ARCHIVE);
+      } else if (meta.resourceType === 'canvas') {
+        setView(meta.resourceId);
+      }
+    } else {
+      render();
+    }
     refreshStatus();
   }
+  return meta;
 }
 
-async function pushCurrentStateToTeam() {
-  const wsId = teamState.activeWsId;
-  if (!wsId || !teamState.user) return toast('请先进入一个共享空间', { error: true });
-  const role = teamState.activeWs?.members?.[teamState.user.uid];
-  if (role !== 'owner' && role !== 'editor') return toast('你当前是只读成员，无法推送修改', { error: true });
-  const t = toast('正在同步工作台到云端协作空间…', { sticky: true });
-  try {
-    const [allCols, allCards] = await Promise.all([db.getAll('columns'), db.getAll('cards')]);
-    let done = 0;
-    const total = allCols.length + allCards.length;
-    for (const col of allCols) {
-      await team.upsertSharedItem(wsId, {
-        id: `col_${col.id}`,
-        kind: 'column-rec',
-        title: col.title || col.kind || '区域',
-        data: col,
-      });
-      done++;
-      if (done % 10 === 0 || done === total) t.set(`正在同步 ${done}/${total}…`);
-    }
-    for (const card of allCards) {
-      await team.upsertSharedItem(wsId, {
-        id: `card_${card.id}`,
-        kind: 'card-rec',
-        title: card.name || card.title || '卡片',
-        data: card,
-      });
-      done++;
-      if (done % 20 === 0 || done === total) t.set(`正在同步 ${done}/${total}…`);
-    }
-    await team.logActivity(wsId, {
-      kind: 'sync',
-      summary: `${teamState.user.displayName || teamState.user.email || '协作者'} 同步了 ${allCols.length} 个区域/笔记/画布与 ${allCards.length} 张卡片`,
-    });
-    t.close();
-    toast(`已推送 ${allCols.length} 个区域与 ${allCards.length} 张卡片到共享空间`);
-  } catch (e) {
-    t.close();
-    toast(`推送失败：${e?.message || e}`, { error: true });
-  }
-}
-
-async function activateTeamWorkspace(wsId) {
+async function activateTeamWorkspace(wsId, { jumpOnMeta = false } = {}) {
   if (!wsId) return;
   teamState.activeWsId = wsId;
   ls.set('activeTeamWs', wsId);
+  let jumped = false;
   team.subscribeWorkspace(wsId, {
     onWorkspace: (ws) => {
       teamState.activeWs = ws;
@@ -11708,16 +11811,176 @@ async function activateTeamWorkspace(wsId) {
       teamState.repainter?.();
     },
     onItems: async (items) => {
-      teamState.sharedCount = items.filter((i) => !i.deleted).length;
-      await applySharedItemsToLocal(items);
+      teamState.sharedCount = items.filter((i) => !i.deleted && i.id !== '__meta__').length;
+      const meta = await applySharedItemsToLocal(items, { jumpOnMeta: jumpOnMeta && !jumped });
+      if (meta?.resourceType && meta?.resourceId) {
+        jumped = true;
+        shareMap[`${meta.resourceType}:${meta.resourceId}`] = wsId;
+        saveShareMap();
+      }
       teamState.repainter?.();
     },
     onActivity: (logs) => {
       teamState.activity = logs;
       teamState.repainter?.();
     },
-    onError: (err) => toast(`团队同步异常：${err?.message || err}`, { error: true }),
+    onError: (err) => toast(`协作同步异常：${err?.message || err}`, { error: true }),
   });
+}
+
+async function openResourceShareModal({ resourceType, resourceId, title }) {
+  const key = `${resourceType}:${resourceId}`;
+  const label = RTYPE_LABEL[resourceType] || '项目';
+  const m = $('#modal'), f = $('#modalInner');
+  let selectedRole = 'editor';
+
+  const paint = () => {
+    const user = teamState.user;
+    const wsId = shareMap[key] || '';
+    const ws = wsId && teamState.activeWsId === wsId ? teamState.activeWs : teamState.workspaces.find((w) => w.id === wsId) || null;
+    const myRole = ws && user ? ws.members?.[user.uid] : '';
+    const roleLabel = { owner: '拥有者', editor: '可编辑', viewer: '只读' };
+    const invUrl = ws?.inviteCode ? team.buildInviteUrl(ws.inviteCode) : '';
+    const members = ws?.memberProfiles ? Object.entries(ws.memberProfiles) : [];
+    const { cards } = collectScopedRecords(resourceType, resourceId);
+
+    if (!user) {
+      m.classList.remove('wide');
+      f.innerHTML = `<div class="tm-signin">
+        <div class="tm-brand-ring"><svg viewBox="0 0 64 64" aria-hidden="true"><path class="ink" d="M10 18a6 6 0 0 1 6-6h18v18h18v18a6 6 0 0 1-6 6H16a6 6 0 0 1-6-6z"/><rect class="cun" x="38" y="4" width="18" height="18" rx="3.5"/></svg></div>
+        <h3>登录以共享「${esc(title)}」</h3>
+        <p>登录后即可生成仅针对这个${label}的独立邀请链接，对方无法查看你的其他看板、文件或画板。</p>
+        <button type="button" class="tm-google-btn" data-rs="signin">${GOOGLE_G_SVG}<span>使用 Google 账号继续</span></button>
+      </div>
+      <div class="modal-actions"><button type="button" class="btn ghost" data-rs="close">取消</button></div>`;
+      return;
+    }
+
+    m.classList.add('wide');
+    f.innerHTML = `<div class="tm-hub">
+      <div class="tm-sec-h">
+        <b style="font-size:16px">共享${label} · ${esc(title)}</b>
+        ${ws ? `<span class="tm-role-tag ${esc(myRole || 'editor')}">${esc(roleLabel[myRole] || '已共享')}</span>` : ''}
+      </div>
+      <div class="tm-scope-banner">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+        <span>权限已隔离：收到链接的人<b>只能看到「${esc(title)}」这一个${label}</b>（含其中 ${cards.length} 项内容），无法访问你的其他看板、项目区、笔记或画板。</span>
+      </div>
+      ${!ws ? `
+        <div class="tm-sec">
+          <div class="tm-sec-h"><b>创建独立共享链接</b></div>
+          <div class="stor-act" style="align-items:center">
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text-2)">
+              <span>对方权限</span>
+              <select class="tm-role-sel" id="rsRoleSel">
+                <option value="editor"${selectedRole === 'editor' ? ' selected' : ''}>可编辑</option>
+                <option value="viewer"${selectedRole === 'viewer' ? ' selected' : ''}>仅查看</option>
+              </select>
+            </label>
+            <button type="button" class="btn primary" data-rs="enable">创建独立共享链接并同步</button>
+          </div>
+        </div>` : `
+        <div class="tm-sec">
+          <div class="tm-sec-h"><b>专属邀请链接</b><span>永久保存 · 离线可见</span></div>
+          ${invUrl ? `
+          <div class="tm-invite-box">
+            <input type="text" readonly value="${esc(invUrl)}" id="rsInvUrl">
+            <button type="button" class="btn primary" data-rs="copy">复制链接</button>
+            ${myRole === 'owner' ? '<button type="button" class="btn ghost" data-rs="regen" title="重新生成链接并切换权限">重置</button>' : ''}
+          </div>` : ''}
+          ${myRole === 'owner' ? `
+          <div class="stor-act" style="align-items:center;justify-content:space-between;margin-top:2px">
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-2)">
+              <span>新链接权限</span>
+              <select class="tm-role-sel" id="rsRoleSel">
+                <option value="editor"${selectedRole === 'editor' ? ' selected' : ''}>可编辑</option>
+                <option value="viewer"${selectedRole === 'viewer' ? ' selected' : ''}>仅查看</option>
+              </select>
+            </label>
+            <button type="button" class="btn primary-soft sm" data-rs="sync">同步此${label}最新内容</button>
+          </div>` : ''}
+          <div class="tm-members" style="margin-top:6px">
+            ${members.map(([, p]) => `
+              <div class="tm-mem-row">
+                <div class="tm-mem-l">
+                  <span class="acct-av tm-mem-av">${renderAvatarInner(p)}</span>
+                  <div class="tm-mem-txt"><b>${esc(p.displayName || '协作者')}</b><small>${esc(p.email || '')}</small></div>
+                </div>
+                <span class="tm-role-tag ${esc(p.role)}">${esc(roleLabel[p.role] || p.role)}</span>
+              </div>`).join('')}
+          </div>
+          ${teamState.activeWsId === ws.id && teamState.activity.length ? `
+          <div class="tm-act-list">
+            ${teamState.activity.slice(0, 6).map((a) => `<div class="tm-act-item">· ${esc(a.summary)} <span>${ago(a.createdAt)}</span></div>`).join('')}
+          </div>` : ''}
+        </div>`}
+    </div>
+    <div class="modal-actions"><button type="button" class="btn" data-rs="close">完成</button></div>`;
+  };
+
+  teamState.repainter = paint;
+  if (teamState.user && shareMap[key]) await activateTeamWorkspace(shareMap[key]);
+  paint();
+  f.onsubmit = (e) => e.preventDefault();
+  const close = () => { teamState.repainter = null; m.classList.remove('wide'); f.onclick = null; if (m.open) m.close(); };
+  m.oncancel = close;
+  f.onchange = (e) => {
+    if (e.target.id === 'rsRoleSel') selectedRole = e.target.value;
+  };
+  f.onclick = async (e) => {
+    const b = e.target.closest('[data-rs]');
+    if (!b) return;
+    const act = b.dataset.rs;
+    if (act === 'close') return close();
+    if (act === 'signin') {
+      try {
+        await ensureTeamInit();
+        await team.signInWithGoogle();
+        toast('登录成功 ✓');
+        paint();
+      } catch (err) {
+        toast(`登录失败：${err?.message || err}`, { error: true });
+      }
+      return;
+    }
+    if (act === 'enable') {
+      try {
+        const ws = await team.createWorkspace({ name: title });
+        if (selectedRole === 'viewer') await team.refreshInviteCode(ws.id, 'viewer', title);
+        shareMap[key] = ws.id;
+        saveShareMap();
+        teamState.workspaces = await team.listMyWorkspaces();
+        await activateTeamWorkspace(ws.id);
+        await pushScopedResource(ws.id, { resourceType, resourceId, title });
+        paint();
+      } catch (err) {
+        toast(`创建共享失败：${err?.message || err}`, { error: true });
+      }
+      return;
+    }
+    if (act === 'sync') {
+      const wsId = shareMap[key];
+      if (wsId) await pushScopedResource(wsId, { resourceType, resourceId, title });
+      return;
+    }
+    if (act === 'copy') {
+      const url = f.querySelector('#rsInvUrl')?.value || '';
+      if (!url) return;
+      try { await navigator.clipboard.writeText(url); toast(`已复制「${title}」的专属邀请链接`); } catch { toast(url); }
+      return;
+    }
+    if (act === 'regen') {
+      const wsId = shareMap[key];
+      if (!wsId) return;
+      try {
+        await team.refreshInviteCode(wsId, selectedRole, title);
+        toast(`已重置为「${selectedRole === 'viewer' ? '仅查看' : '可编辑'}」邀请链接`);
+      } catch (err) {
+        toast(`重置失败：${err?.message || err}`, { error: true });
+      }
+    }
+  };
+  if (!m.open) m.showModal();
 }
 
 async function ensureTeamInit() {
@@ -11736,8 +11999,8 @@ async function ensureTeamInit() {
               const joined = await team.joinWorkspaceByCode(code);
               history.replaceState(null, '', location.pathname + location.search.replace(/([?&])join=[^&]+&?/, '$1').replace(/[?&]$/, ''));
               teamState.workspaces = await team.listMyWorkspaces().catch(() => [joined]);
-              await activateTeamWorkspace(joined.id);
-              toast(`已加入协作空间「${joined.name}」`);
+              await activateTeamWorkspace(joined.id, { jumpOnMeta: true });
+              toast(`已加入共享项「${joined.name}」`);
             } catch (e) {
               toast(`加入邀请失败：${e?.message || e}`, { error: true });
             }
@@ -11806,18 +12069,19 @@ function teamPanelHTML() {
       <button type="button" class="btn ghost sm" data-tm="signout">退出登录</button>
     </div>
 
+    <div class="tm-scope-banner">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+      <span><b>按项目独立授权</b>：在任意<b>看板、项目文件夹或画板</b>右上角点「共享」，对方只会看到那一个项目，无法查看你的其他内容。</span>
+    </div>
+
     <div class="tm-sec">
-      <div class="tm-sec-h"><b>我的工作空间</b><span>${teamState.workspaces.length} 个云端空间</span></div>
+      <div class="tm-sec-h"><b>我共享的 &amp; 受邀项目</b><span>${teamState.workspaces.length} 项</span></div>
       ${teamState.workspaces.length ? `
         <div class="tm-ws-list">
           ${teamState.workspaces.map((w) => `<button type="button" class="tm-ws-pill${w.id === teamState.activeWsId ? ' on' : ''}" data-tm="open-ws" data-ws="${esc(w.id)}"><span>${esc(w.name)}</span><small>${(w.memberUids || []).length}人</small></button>`).join('')}
-        </div>` : `<div class="stor-note">还没有共享空间，在下面起个名字创建一个吧。</div>`}
+        </div>` : `<div class="stor-note">还没有共享任何单项。点击看板的「共享此看板」、项目区的「协作权限」或画板的「共享画板」即可开始。</div>`}
       <div class="tm-inline-form">
-        <input type="text" id="teamNewWsName" placeholder="新建共享空间名称（如：2027 课程项目）">
-        <button type="button" class="btn primary" data-tm="create-ws">创建空间</button>
-      </div>
-      <div class="tm-inline-form">
-        <input type="text" id="teamJoinInp" value="${esc(teamState.pendingJoinCode || '')}" placeholder="粘贴邀请码加入别人的空间">
+        <input type="text" id="teamJoinInp" value="${esc(teamState.pendingJoinCode || '')}" placeholder="粘贴队友发来的项目邀请码加入">
         <button type="button" class="btn" data-tm="join-ws">加入</button>
       </div>
     </div>
@@ -11825,14 +12089,14 @@ function teamPanelHTML() {
     ${ws ? `
     <div class="tm-sec">
       <div class="tm-sec-h">
-        <b>邀请与成员 · ${esc(ws.name)}</b>
+        <b>当前查看 · ${esc(ws.name)}</b>
         <span class="tm-role-tag ${esc(myRole)}">${esc(roleLabel[myRole] || '成员')}</span>
       </div>
       ${invUrl ? `
       <div class="tm-invite-box">
-        <input type="text" readonly value="${esc(invUrl)}" id="teamInvUrlInp" aria-label="永久邀请链接">
+        <input type="text" readonly value="${esc(invUrl)}" id="teamInvUrlInp" aria-label="专属邀请链接">
         <button type="button" class="btn primary" data-tm="copy-invite">复制链接</button>
-        ${myRole === 'owner' ? '<button type="button" class="btn ghost" data-tm="regen-invite" title="重新生成邀请链接">重置</button>' : ''}
+        ${myRole === 'owner' ? '<button type="button" class="btn ghost" data-tm="regen-invite" title="重新生成链接">重置</button>' : ''}
       </div>` : ''}
       <div class="tm-members">
         ${members.map(([, p]) => `
@@ -11843,13 +12107,6 @@ function teamPanelHTML() {
             </div>
             <span class="tm-role-tag ${esc(p.role)}">${esc(roleLabel[p.role] || p.role)}</span>
           </div>`).join('')}
-      </div>
-      <div class="stor-act" style="margin-top:4px;align-items:center;justify-content:space-between">
-        <span style="font-size:12px;color:var(--text-3)">云端已保存 ${teamState.sharedCount} 项内容</span>
-        <div style="display:flex;gap:6px">
-          ${ws.driveFolderUrl ? `<a class="btn sm" href="${esc(ws.driveFolderUrl)}" target="_blank" rel="noopener">共享 Drive</a>` : ''}
-          ${(myRole === 'owner' || myRole === 'editor') ? '<button type="button" class="btn primary-soft sm" data-tm="push-all">同步到云端</button>' : ''}
-        </div>
       </div>
       ${teamState.activity.length ? `
       <div class="tm-act-list">
@@ -11934,7 +12191,7 @@ async function openTeamPanel({ focusInvite = false } = {}) {
       return;
     }
     if (act === 'open-ws') {
-      await activateTeamWorkspace(b.dataset.ws);
+      await activateTeamWorkspace(b.dataset.ws, { jumpOnMeta: true });
       return;
     }
     if (act === 'join-ws') {
@@ -11949,7 +12206,7 @@ async function openTeamPanel({ focusInvite = false } = {}) {
       }
       return;
     }
-    if (act === 'push-all') return pushCurrentStateToTeam();
+    if (act === 'push-all') return;
     if (act === 'copy-invite') {
       const url = teamState.activeWs?.inviteCode ? team.buildInviteUrl(teamState.activeWs.inviteCode) : '';
       if (!url) return;
