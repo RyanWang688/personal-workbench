@@ -1,6 +1,15 @@
 // 方寸持久化多人协作层（Firebase Auth + Cloud Firestore Spark 免费计划）
 // 所有看板进展、笔记、画布、文件索引与动态记录永久保存在 Firestore，房主离线时成员仍可查看与编辑。
 
+export const DEFAULT_FIREBASE_CONFIG = {
+  apiKey: 'AIzaSyCBMGoEqS9q0SusvszyHl8VAQWfoiJL9VI',
+  authDomain: 'fangcun-drive.firebaseapp.com',
+  projectId: 'fangcun-drive',
+  storageBucket: 'fangcun-drive.firebasestorage.app',
+  messagingSenderId: '1081072201661',
+  appId: '1:1081072201661:web:732134d1c4e3cedfaa2cd4',
+};
+
 const FIREBASE_CDN = 'https://www.gstatic.com/firebasejs/11.1.0';
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
 

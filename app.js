@@ -1,6 +1,6 @@
 import * as db from './db.js?v=11';
 import * as gd from './gdrive.js?v=1';
-import * as team from './team.js?v=1';
+import * as team from './team.js?v=2';
 import * as pv from './preview.js?v=7';
 import * as collab from './collab.js?v=8';
 import * as rn from './rename.js?v=1';
@@ -11589,7 +11589,7 @@ async function openBatchRename(cards, contextTitle = '') {
 
 // ---------- 持久化多人团队协作（Firebase Auth + Firestore Spark 免费版） ----------
 const teamState = {
-  config: ls.get('firebaseConfig', null),
+  config: ls.get('firebaseConfig', team.DEFAULT_FIREBASE_CONFIG) || team.DEFAULT_FIREBASE_CONFIG,
   user: null,
   workspaces: [],
   activeWsId: ls.get('activeTeamWs', ''),
