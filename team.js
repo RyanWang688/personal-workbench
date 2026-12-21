@@ -278,6 +278,13 @@ export function subscribeWorkspace(wsId, { onWorkspace, onItems, onActivity, onE
   }, (err) => onError?.(err)));
 }
 
+export async function fetchSharedItems(wsId) {
+  if (!fbDb || !sdk || !wsId) return [];
+  const { collection, getDocs } = sdk.fsMod;
+  const snap = await getDocs(collection(fbDb, 'workspaces', wsId, 'items'));
+  return snap.docs.map((d) => parseSharedItem({ id: d.id, ...d.data() })).filter(Boolean);
+}
+
 export async function upsertSharedItem(wsId, payload) {
   if (!fbDb || !sdk || !currentUser || !wsId) throw new Error('尚未连接到共享空间');
   const { doc, setDoc } = sdk.fsMod;

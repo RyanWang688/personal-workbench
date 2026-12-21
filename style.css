@@ -545,10 +545,37 @@ body.canvas-maximized .comments-popover { left: 16px; }
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 25%, transparent);
   animation: collabPulse 2s infinite;
 }
+#canvasShareBtn {
+  display: inline-flex; align-items: center; gap: 6px;
+}
+#canvasShareBtn .collab-dot {
+  width: 7px; height: 7px; border-radius: 50%; background: var(--ok);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 25%, transparent);
+  animation: collabPulse 2s infinite;
+  flex: none;
+}
 #canvasShareBtn.is-shared {
-  background: color-mix(in srgb, var(--accent) 16%, var(--surface-2));
-  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
-  color: var(--accent);
+  background: color-mix(in srgb, var(--ok) 13%, var(--surface-2));
+  border-color: color-mix(in srgb, var(--ok) 36%, var(--border));
+  color: var(--text);
+}
+#canvasShareBtn.is-shared > svg { display: none; }
+.tm-live-box {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 10px 12px; border-radius: 10px;
+  background: color-mix(in srgb, var(--ok) 8%, var(--surface-2));
+  border: 1px solid color-mix(in srgb, var(--ok) 24%, var(--border));
+}
+.tm-live-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font-size: 12.5px; color: var(--text);
+}
+.tm-live-head b {
+  display: inline-flex; align-items: center; gap: 6px;
+}
+.tm-live-head i {
+  width: 7px; height: 7px; border-radius: 50%; background: var(--ok); display: inline-block;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent);
 }
 .cp-cloud-status {
   display: inline-flex; align-items: center; gap: 6px;

@@ -10000,31 +10000,31 @@ function renderCollabOverlay() {
 }
 
 function renderCollabUI() {
-  const btn = $('#collabBtn'), txt = $('#collabBtnText'), avs = $('#collabAvatars'), fbar = $('#collabFollowBar');
-  const shareBtn = $('#canvasShareBtn'), shareTxt = $('#canvasShareBtnText');
+  const avs = $('#collabAvatars'), fbar = $('#collabFollowBar');
+  const shareBtn = $('#canvasShareBtn'), shareTxt = $('#canvasShareBtnText'), liveDot = $('#canvasLiveDot');
   const isSharedCanvas = isCanvas(state.view) && Boolean(shareMap[`canvas:${state.view}`]);
-  if (shareBtn) shareBtn.classList.toggle('is-shared', isSharedCanvas);
-  if (shareTxt) shareTxt.textContent = isSharedCanvas ? '已共享' : '共享画板';
-  if (!btn || !txt || !avs) return;
   const active = collabSession && isCanvas(state.view) && state.view === collabSession.canvasId;
-  if (!active) {
-    btn.classList.remove('live', 'auto-live');
-    txt.innerHTML = isSharedCanvas ? '连接中…' : '多人协作';
+  const st = active ? collabSession.getStatus() : null;
+  const totalOnline = st?.totalOnline || 1;
+  if (shareBtn) shareBtn.classList.toggle('is-shared', isSharedCanvas || Boolean(active));
+  if (liveDot) liveDot.hidden = !(isSharedCanvas || active);
+  if (shareTxt) {
+    shareTxt.textContent = (isSharedCanvas || active) && totalOnline > 1
+      ? `分享画板 · ${totalOnline}人`
+      : '分享画板';
+  }
+  if (shareBtn) {
+    shareBtn.title = (isSharedCanvas || active)
+      ? '已开启实时协作与云端保存 · 点击管理成员权限、复制链接或调整光标颜色'
+      : '分享画板（授予编辑权限即自动开启实时协作与光标同步）';
+  }
+  if (!avs) return;
+  if (!active || !st) {
     avs.innerHTML = '';
     if (fbar) fbar.hidden = true;
     return;
   }
-  const st = collabSession.getStatus();
   const peers = st.peers;
-  btn.classList.add('live');
-  const autoLive = Boolean(collabSession.autoShared || isSharedCanvas);
-  btn.classList.toggle('auto-live', autoLive);
-  txt.textContent = autoLive
-    ? (st.totalOnline > 1 ? `${st.totalOnline}人在线` : '实时同步')
-    : `协作中 · ${st.totalOnline}人`;
-  btn.title = autoLive
-    ? '已自动开启实时光标与无延迟同步（点击调整昵称、颜色或定位同伴）'
-    : '开启或管理多人实时协作';
 
   const selfInit = collabInitial(st.self.name || '我');
   const avList = [
@@ -11966,20 +11966,40 @@ async function openResourceShareModal({ resourceType, resourceId, title }) {
       </div>
       ${!ws ? `
         <div class="tm-sec">
-          <div class="tm-sec-h"><b>创建独立共享链接</b></div>
+          <div class="tm-sec-h"><b>${resourceType === 'canvas' ? '创建分享并开启多人协作' : '创建独立共享链接'}</b></div>
+          <p class="cp-room-sub" style="margin:0">${resourceType === 'canvas'
+            ? '授予「可编辑」权限后会自动开启实时光标与多人协作；对方登录后该画板会自动保存在其方寸浏览器中，随时可回来查看进度并继续协作。'
+            : `对方登录后该${label}会自动保存在其方寸浏览器中，随时可查看进度并继续协作。`}</p>
           <div class="stor-act" style="align-items:center">
             <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text-2)">
               <span>对方权限</span>
               <select class="tm-role-sel" id="rsRoleSel">
-                <option value="editor"${selectedRole === 'editor' ? ' selected' : ''}>可编辑</option>
+                <option value="editor"${selectedRole === 'editor' ? ' selected' : ''}>可编辑（开启协作）</option>
                 <option value="viewer"${selectedRole === 'viewer' ? ' selected' : ''}>仅查看</option>
               </select>
             </label>
-            <button type="button" class="btn primary" data-rs="enable">创建独立共享链接并同步</button>
+            <button type="button" class="btn primary" data-rs="enable">${resourceType === 'canvas' ? '生成链接并开启协作' : '创建独立共享链接并同步'}</button>
           </div>
         </div>` : `
+        ${resourceType === 'canvas' && collabSession && collabSession.canvasId === resourceId ? (() => {
+          const st = collabSession.getStatus();
+          const prof = getCollabProfile();
+          return `<div class="tm-live-box">
+            <div class="tm-live-head">
+              <b><i></i>实时协作中 · ${st.totalOnline} 人在线</b>
+              <span style="font-size:11.5px;color:var(--text-3)">自动同步 · 无需单独开启</span>
+            </div>
+            <ul class="cp-peers" style="margin:0">${buildCollabPeersListHTML(st)}</ul>
+            <div class="cp-color-row" style="padding-top:4px;border-top:1px solid var(--border)">
+              <span class="cp-color-lbl">我的光标</span>
+              <div class="cp-swatches" role="radiogroup" aria-label="光标与头像颜色">
+                ${collab.COLLAB_COLORS.map((c) => `<button type="button" class="cp-swatch" data-rs-color="${c.hex}" style="--c:${c.hex}" aria-pressed="${prof.color === c.hex}" title="${c.name}" aria-label="${c.name}"></button>`).join('')}
+              </div>
+            </div>
+          </div>`;
+        })() : ''}
         <div class="tm-sec">
-          <div class="tm-sec-h"><b>专属邀请链接</b><span>永久保存 · 离线可见</span></div>
+          <div class="tm-sec-h"><b>专属邀请链接</b><span>永久保存 · 对方方寸自动可见</span></div>
           ${invUrl ? `
           <div class="tm-invite-box">
             <input type="text" readonly value="${esc(invUrl)}" id="rsInvUrl">
@@ -12026,6 +12046,24 @@ async function openResourceShareModal({ resourceType, resourceId, title }) {
     if (e.target.id === 'rsRoleSel') selectedRole = e.target.value;
   };
   f.onclick = async (e) => {
+    const sw = e.target.closest('[data-rs-color]');
+    if (sw) {
+      saveCollabProfile({ color: sw.dataset.rsColor }, { colorLocked: true });
+      paint();
+      return;
+    }
+    const loc = e.target.closest('[data-collab-locate]');
+    if (loc) {
+      locateCollabPeer(loc.dataset.collabLocate);
+      close();
+      return;
+    }
+    const fol = e.target.closest('[data-collab-follow]');
+    if (fol) {
+      toggleFollowPeer(fol.dataset.collabFollow);
+      paint();
+      return;
+    }
     const b = e.target.closest('[data-rs]');
     if (!b) return;
     const act = b.dataset.rs;
@@ -12082,6 +12120,27 @@ async function openResourceShareModal({ resourceType, resourceId, title }) {
   if (!m.open) m.showModal();
 }
 
+async function syncAllJoinedWorkspaces() {
+  if (!teamState.user || !team.isInitialized() || !teamState.workspaces.length) return;
+  let updated = false;
+  for (const ws of teamState.workspaces) {
+    try {
+      const items = await team.fetchSharedItems(ws.id);
+      if (!items.length) continue;
+      const meta = await applySharedItemsToLocal(items, { jumpOnMeta: false });
+      if (meta?.resourceType && meta?.resourceId) {
+        shareMap[`${meta.resourceType}:${meta.resourceId}`] = ws.id;
+        updated = true;
+      }
+    } catch {}
+  }
+  if (updated) {
+    saveShareMap();
+    render();
+    if (isCanvas(state.view)) ensureAutoCanvasCollab(state.view);
+  }
+}
+
 async function ensureTeamInit() {
   if (!teamState.config) return false;
   if (team.isInitialized()) return true;
@@ -12095,6 +12154,7 @@ async function ensureTeamInit() {
             if (/^设计师\s+\d+$/.test(cur.name)) saveCollabProfile({ name: user.displayName });
           }
           teamState.workspaces = await team.listMyWorkspaces().catch(() => []);
+          await syncAllJoinedWorkspaces();
           if (isCanvas(state.view)) ensureAutoCanvasCollab(state.view);
           if (teamState.pendingJoinCode) {
             const code = teamState.pendingJoinCode;
