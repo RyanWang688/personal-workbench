@@ -57,6 +57,8 @@ const getRec = (id) => tx(['blobs'], 'readonly', (t) => wrap(t.objectStore('blob
 export const FOLDER_SUB = '工作台文件';
 export const folderSupported = () => typeof window.showDirectoryPicker === 'function';
 let dirCache, modeCache;
+let cloudAdapter = null;
+export function setCloudAdapter(adapter) { cloudAdapter = adapter; modeCache = undefined; }
 export async function getDir() {
   if (dirCache === undefined) dirCache = await getMeta('dirHandle', null);
   return dirCache;
@@ -65,7 +67,9 @@ export async function setDir(handle) { dirCache = handle; modeCache = undefined;
 export async function clearDir() { dirCache = null; modeCache = 'idb'; await del('meta', 'dirHandle'); await setMeta('storageMode', 'idb'); }
 export async function storageMode() {
   if (modeCache) return modeCache;
-  modeCache = ((await getMeta('storageMode', 'idb')) === 'folder' && (await getDir())) ? 'folder' : 'idb';
+  const raw = await getMeta('storageMode', 'idb');
+  if (raw === 'gdrive') { modeCache = 'gdrive'; return modeCache; }
+  modeCache = (raw === 'folder' && (await getDir())) ? 'folder' : 'idb';
   return modeCache;
 }
 /** 文件夹访问权限：'granted' | 'prompt' | 'denied' | 'none'；request=true 时会弹出浏览器授权（需在用户点击中调用） */
@@ -115,6 +119,10 @@ async function removeExternal(fname) { try { await (await filesDir()).removeEntr
 export async function getBlob(id) {
   const rec = await getRec(id);
   if (!rec) return null;
+  if (rec.gdriveId) {
+    if (!cloudAdapter?.download) throw Object.assign(new Error('请先连接 Google Drive 以读取云端文件'), { code: 'NEED_AUTH' });
+    return cloudAdapter.download(rec.gdriveId, rec.type, rec.name || id);
+  }
   if (rec.ext) return readExternal(rec.ext, rec.type);
   return rec.data;
 }
@@ -195,10 +203,8 @@ export function scheduleAutoSnapshot(delay = 2500) {
 export async function flushAutoSnapshot({ force = false } = {}) {
   if (snapTimer) { clearTimeout(snapTimer); snapTimer = 0; }
   if (snapInFlight) { snapQueued = true; return null; }
-  if ((await storageMode()) !== 'folder') return null;
-  const dir = await getDir();
-  if (!dir) return null;
-  if (!force && (await dirPermission()) !== 'granted') return null;
+  const mode = await storageMode();
+  if (mode !== 'folder' && mode !== 'gdrive') return null;
 
   snapInFlight = true;
   try {
@@ -209,10 +215,11 @@ export async function flushAutoSnapshot({ force = false } = {}) {
       getMeta('categories', []),
       getMeta('workCategories', []),
     ]);
-    // 只保存轻量的外部文件引用指针（~100B/条），绝不复制大文件本身
+    // 只保存轻量的外部/云端文件引用指针（~100B/条），绝不复制大文件本身
     const blobRefs = [];
     for (const b of allBlobs) {
-      if (b?.ext) blobRefs.push({ id: b.id, ext: b.ext, type: b.type || '', size: b.size || 0 });
+      if (b?.gdriveId) blobRefs.push({ id: b.id, gdriveId: b.gdriveId, name: b.name || '', type: b.type || '', size: b.size || 0 });
+      else if (b?.ext) blobRefs.push({ id: b.id, ext: b.ext, type: b.type || '', size: b.size || 0 });
     }
     const payload = {
       app: 'personal-workbench',
@@ -223,6 +230,18 @@ export async function flushAutoSnapshot({ force = false } = {}) {
       blobRefs,
       meta: { categories, workCategories },
     };
+
+    if (mode === 'gdrive') {
+      if (!cloudAdapter?.isConnected?.() || !cloudAdapter?.writeState) return null;
+      const res = await cloudAdapter.writeState(payload);
+      snapLastInfo = { at: payload.updatedAt, bytes: res?.bytes || 0, error: null, cloud: true };
+      onSnapStatus?.(snapLastInfo);
+      return snapLastInfo;
+    }
+
+    const dir = await getDir();
+    if (!dir) return null;
+    if (!force && (await dirPermission()) !== 'granted') return null;
     const json = JSON.stringify(payload);
     const bytes = new Blob([json]).size;
     // Chrome File System Access API 的 createWritable() 会写入临时交换文件并在 close() 时原子替换同一文件名
@@ -235,7 +254,7 @@ export async function flushAutoSnapshot({ force = false } = {}) {
       await w.abort?.().catch(() => {});
       throw e;
     }
-    snapLastInfo = { at: payload.updatedAt, bytes, error: null };
+    snapLastInfo = { at: payload.updatedAt, bytes, error: null, cloud: false };
     onSnapStatus?.(snapLastInfo);
     return snapLastInfo;
   } catch (e) {
@@ -277,7 +296,8 @@ export async function applyAutoSnapshot(data) {
     for (const c of cols) colStore.put(c);
     for (const c of cards) cardStore.put(c);
     for (const r of refs) {
-      if (r?.id && r?.ext) blobStore.put({ id: r.id, ext: r.ext, type: r.type || '', size: r.size || 0 });
+      if (r?.id && r?.gdriveId) blobStore.put({ id: r.id, gdriveId: r.gdriveId, name: r.name || '', type: r.type || '', size: r.size || 0 });
+      else if (r?.id && r?.ext) blobStore.put({ id: r.id, ext: r.ext, type: r.type || '', size: r.size || 0 });
     }
   }, { relaxed: true });
   for (const key of ['categories', 'workCategories']) {
@@ -324,12 +344,15 @@ export async function getBlobsBatch(ids = [], { concurrency = 6, onProgress } = 
   let done = 0;
   let bytesDone = 0;
   const extQueue = [];
+  const gdQueue = [];
   for (const id of list) {
     const rec = recs.get(id);
     if (!rec) {
       out.set(id, null);
       done++;
       onProgress?.({ done, total, bytesDone });
+    } else if (rec.gdriveId) {
+      gdQueue.push({ id, rec });
     } else if (rec.ext) {
       extQueue.push({ id, rec });
     } else {
@@ -359,6 +382,27 @@ export async function getBlobsBatch(ids = [], { concurrency = 6, onProgress } = 
     }
   }));
 
+  if (gdQueue.length) {
+    if (!cloudAdapter?.download) throw Object.assign(new Error('请先连接 Google Drive 以读取云端文件'), { code: 'NEED_AUTH' });
+    let gdIdx = 0;
+    const gdWorkers = Math.min(gdQueue.length, 4);
+    await Promise.all(Array.from({ length: gdWorkers }, async () => {
+      while (gdIdx < gdQueue.length) {
+        const { id, rec } = gdQueue[gdIdx++];
+        try {
+          const blob = await cloudAdapter.download(rec.gdriveId, rec.type, rec.name || id);
+          out.set(id, blob);
+          bytesDone += blob?.size || 0;
+        } catch (e) {
+          if (e.code === 'NEED_AUTH') throw e;
+          out.set(id, null);
+        }
+        done++;
+        onProgress?.({ done, total, bytesDone });
+      }
+    }));
+  }
+
   return out;
 }
 
@@ -374,7 +418,47 @@ export async function addFilesBatch(items = [], { onProgress } = {}) {
   let done = 0;
   let bytesDone = 0;
 
-  const isFolder = (await storageMode()) === 'folder' && (await dirPermission()) === 'granted';
+  const curMode = await storageMode();
+  if (curMode === 'gdrive') {
+    if (!cloudAdapter?.isConnected?.() || !cloudAdapter?.upload) {
+      throw Object.assign(new Error('请先连接 Google Drive 后再上传文件'), { code: 'NEED_AUTH' });
+    }
+    const concurrency = Math.min(total, 4);
+    let nextIdx = 0;
+    const slots = new Array(total);
+    await Promise.all(Array.from({ length: concurrency }, async () => {
+      while (nextIdx < total) {
+        const i = nextIdx++;
+        const item = list[i];
+        try {
+          const uploaded = await cloudAdapter.upload({ name: item.card.name, blob: item.blob, mime: item.blob.type });
+          slots[i] = { item, gdriveId: uploaded.id };
+        } catch (error) {
+          errors.push({ card: item.card, error });
+        } finally {
+          bytesDone += item.blob?.size || 0;
+          done++;
+          onProgress?.({ done, total, bytesDone, bytesTotal });
+        }
+      }
+    }));
+    const prepared = slots.filter(Boolean);
+    if (prepared.length) {
+      await tx(['cards', 'blobs'], 'readwrite', (t) => {
+        const bs = t.objectStore('blobs');
+        const cs = t.objectStore('cards');
+        for (const { item, gdriveId } of prepared) {
+          bs.put({ id: item.card.id, gdriveId, name: item.card.name, type: item.blob.type, size: item.blob.size });
+          cs.put(item.card);
+          ok.push(item.card);
+        }
+      }, { relaxed: true });
+      scheduleAutoSnapshot();
+    }
+    return { ok, errors };
+  }
+
+  const isFolder = curMode === 'folder' && (await dirPermission()) === 'granted';
   if (isFolder) {
     const fd = await filesDir();
     const avgBytes = bytesTotal / total;
@@ -523,6 +607,7 @@ export async function deleteCardsBatch(ids = []) {
   const list = [...new Set(ids || [])];
   if (!list.length) return;
   const extNames = [];
+  const gdIds = [];
   const READ_CHUNK = 128;
   for (let i = 0; i < list.length; i += READ_CHUNK) {
     const slice = list.slice(i, i + READ_CHUNK);
@@ -530,7 +615,10 @@ export async function deleteCardsBatch(ids = []) {
       const bs = t.objectStore('blobs');
       return Promise.all(slice.map((id) => wrap(bs.get(id)).catch(() => null)));
     }).catch(() => []);
-    for (const r of recs) if (r?.ext) extNames.push(r.ext);
+    for (const r of recs) {
+      if (r?.ext) extNames.push(r.ext);
+      if (r?.gdriveId) gdIds.push(r.gdriveId);
+    }
   }
   const DEL_CHUNK = 200;
   for (let i = 0; i < list.length; i += DEL_CHUNK) {
@@ -552,17 +640,54 @@ export async function deleteCardsBatch(ids = []) {
       while (idx < extNames.length) await removeExternal(extNames[idx++]);
     }));
   }
+  if (gdIds.length && cloudAdapter?.isConnected?.() && cloudAdapter?.remove) {
+    let idx = 0;
+    const workers = Math.min(gdIds.length, 4);
+    await Promise.all(Array.from({ length: workers }, async () => {
+      while (idx < gdIds.length) await cloudAdapter.remove(gdIds[idx++]);
+    }));
+  }
+  if (list.length) scheduleAutoSnapshot();
 }
 
-/** 统计文件分布：浏览器内 / 文件夹内 */
+/** 统计文件分布：浏览器内 / 文件夹内 / Google Drive 云端 */
 export async function storageStats() {
   const recs = await getAll('blobs');
-  const s = { idbCount: 0, idbBytes: 0, extCount: 0, extBytes: 0 };
+  const s = { idbCount: 0, idbBytes: 0, extCount: 0, extBytes: 0, gdCount: 0, gdBytes: 0 };
   for (const r of recs) {
     if (String(r.id).startsWith('thumb:')) continue;
-    if (r.ext) { s.extCount++; s.extBytes += r.size || 0; } else { s.idbCount++; s.idbBytes += r.size || r.data?.size || 0; }
+    if (r.gdriveId) { s.gdCount++; s.gdBytes += r.size || 0; }
+    else if (r.ext) { s.extCount++; s.extBytes += r.size || 0; }
+    else { s.idbCount++; s.idbBytes += r.size || r.data?.size || 0; }
   }
   return s;
+}
+
+/** 把本机浏览器/文件夹里现有的未上传文件迁移到 Google Drive 云端（跳过已上云的） */
+export async function migrateToCloud(onProgress) {
+  if (!cloudAdapter?.isConnected?.() || !cloudAdapter?.upload) {
+    throw Object.assign(new Error('请先连接 Google Drive'), { code: 'NEED_AUTH' });
+  }
+  const cards = new Map((await getAll('cards')).map((c) => [c.id, c]));
+  const all = (await getAll('blobs')).filter((r) => !String(r.id).startsWith('thumb:') && !r.gdriveId);
+  let done = 0, moved = 0, bytes = 0, skipped = 0;
+  for (const rec of all) {
+    let blob = null;
+    try {
+      blob = rec.ext ? await readExternal(rec.ext, rec.type) : rec.data;
+    } catch {
+      blob = null;
+    }
+    if (!blob) { skipped++; onProgress?.(++done, all.length); continue; }
+    const name = cards.get(rec.id)?.name || rec.name || rec.id;
+    const uploaded = await cloudAdapter.upload({ name, blob, mime: rec.type || blob.type });
+    await put('blobs', { id: rec.id, gdriveId: uploaded.id, name, type: rec.type || blob.type, size: blob.size });
+    moved++;
+    bytes += blob.size;
+    onProgress?.(++done, all.length);
+  }
+  if (moved) await flushAutoSnapshot();
+  return { moved, bytes, skipped, total: all.length };
 }
 /** 把浏览器里的文件逐个迁移到文件夹：写入并核对大小后，才从浏览器删除 */
 export async function migrateToFolder(onProgress) {

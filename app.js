@@ -1,4 +1,5 @@
-import * as db from './db.js?v=10';
+import * as db from './db.js?v=11';
+import * as gd from './gdrive.js?v=1';
 import * as pv from './preview.js?v=7';
 import * as collab from './collab.js?v=8';
 import * as rn from './rename.js?v=1';
@@ -7373,6 +7374,39 @@ async function requestPersist() {
 }
 const STORAGE_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 13h18"/><circle cx="7.5" cy="16" r="1" fill="currentColor" stroke="none"/><circle cx="11.5" cy="16" r="1" fill="currentColor" stroke="none"/></svg>`;
 const BACKUP_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4.5 6v5.5c0 5 3.2 8.7 7.5 10 4.3-1.3 7.5-5 7.5-10V6z"/><path d="m9 12 2 2 4-4"/></svg>`;
+const gdSession = {
+  clientId: ls.get('gdClientId', ''),
+  hintEmail: ls.get('gdEmail', gd.DEFAULT_HINT_EMAIL) || gd.DEFAULT_HINT_EMAIL,
+  email: ls.get('gdEmail', ''),
+  folders: null,
+  stateFileId: null,
+  quota: null,
+};
+db.setCloudAdapter({
+  isConnected: () => gd.hasValidToken() && !!gdSession.folders?.rootId,
+  upload: async ({ name, blob, mime }) => {
+    const token = gd.getCachedToken();
+    if (!token || !gdSession.folders?.filesId) throw Object.assign(new Error('请先连接 Google Drive'), { code: 'NEED_AUTH' });
+    return gd.uploadBinaryFile(token, gdSession.folders.filesId, { name, blob, mime });
+  },
+  download: async (fileId, mime, name) => {
+    const token = gd.getCachedToken();
+    if (!token) throw Object.assign(new Error('请先连接 Google Drive'), { code: 'NEED_AUTH' });
+    return gd.downloadBinaryFile(token, fileId, mime, name);
+  },
+  remove: async (fileId) => {
+    const token = gd.getCachedToken();
+    if (token && fileId) await gd.deleteDriveFile(token, fileId);
+  },
+  writeState: async (payload) => {
+    const token = gd.getCachedToken();
+    if (!token || !gdSession.folders?.rootId) throw Object.assign(new Error('请先连接 Google Drive'), { code: 'NEED_AUTH' });
+    const res = await gd.writeStateFile(token, gdSession.folders.rootId, gdSession.stateFileId, payload);
+    if (res?.fileId) gdSession.stateFileId = res.fileId;
+    return res;
+  },
+});
+
 async function refreshStatus() {
   const chip = $('#storageChip');
   let persisted = false, used = 0, quota = 0;
@@ -7383,7 +7417,15 @@ async function refreshStatus() {
   let mode = 'idb', perm = 'none', dir = null;
   try { mode = await db.storageMode(); if (mode === 'folder') { dir = await db.getDir(); perm = await db.dirPermission(); } } catch {}
   let stTip, stCls;
-  if (mode === 'folder' && perm !== 'granted') {
+  if (mode === 'gdrive') {
+    if (gd.hasValidToken() && gdSession.folders?.rootId) {
+      stTip = `Google Drive 云端已连接（${gdSession.email || gdSession.hintEmail}）`;
+      stCls = 'status-chip icon-chip ok';
+    } else {
+      stTip = 'Google Drive 云端需要点击重新授权';
+      stCls = 'status-chip icon-chip warn';
+    }
+  } else if (mode === 'folder' && perm !== 'granted') {
     stTip = `存储文件夹「${dir?.name}」需要授权 · 点此授权`;
     stCls = 'status-chip icon-chip warn';
   } else if (mode === 'folder') {
@@ -7393,7 +7435,7 @@ async function refreshStatus() {
     stTip = `已用 ${fmtSize(used)}${quota ? ` / ${fmtSize(quota)}` : ''} · ${persisted ? '持久存储' : '普通存储'}`;
     stCls = `status-chip icon-chip ${persisted && (!quota || used / quota < 0.8) ? 'ok' : 'warn'}`;
     // 浏览器空间用到八成时提醒扩容
-    if (quota && used / quota > 0.8 && !refreshStatus.warned) { refreshStatus.warned = true; toast('浏览器存储快满了，可以在「存储与容量」里把文件改存到电脑文件夹来扩容', { action: '去设置', onAction: storageInfo }); }
+    if (quota && used / quota > 0.8 && !refreshStatus.warned) { refreshStatus.warned = true; toast('浏览器存储快满了，可以在「存储与容量」里切换为 Google Drive 云端或电脑文件夹', { action: '去设置', onAction: storageInfo }); }
   }
   chip.innerHTML = `${STORAGE_SVG}<i class="st-dot" aria-hidden="true"></i>`;
   chip.className = stCls;
@@ -7415,7 +7457,13 @@ async function refreshStatus() {
 // 文件存在电脑文件夹时，读取前确认已授权（必须在用户点击里调用，浏览器才会弹出授权）
 async function ensureAccess() {
   try {
-    if ((await db.storageMode()) !== 'folder') return true;
+    const mode = await db.storageMode();
+    if (mode === 'gdrive') {
+      if (gd.hasValidToken() && gdSession.folders?.rootId) return true;
+      await connectGoogleDrive({ interactive: true, pullIfNewer: false });
+      return gd.hasValidToken() && !!gdSession.folders?.rootId;
+    }
+    if (mode !== 'folder') return true;
     if ((await db.dirPermission()) === 'granted') return true;
     const p = await db.dirPermission(true);
     refreshStatus();
@@ -7423,6 +7471,107 @@ async function ensureAccess() {
     toast('没有获得存储文件夹的访问权限，暂时无法打开文件', { error: true });
     return false;
   } catch { return true; }
+}
+async function connectGoogleDrive({ clientIdInput = null, interactive = true, pullIfNewer = true } = {}) {
+  const cid = gd.normalizeClientId(clientIdInput ?? gdSession.clientId ?? (await db.getMeta('gdClientId', '')));
+  if (!cid) {
+    toast('请先填写 Google OAuth Client ID', { error: true });
+    return false;
+  }
+  const t = toast('正在连接 Google Drive…', { sticky: true });
+  try {
+    const { accessToken } = await gd.requestAccessToken({
+      clientId: cid,
+      hintEmail: gdSession.hintEmail || gd.DEFAULT_HINT_EMAIL,
+      prompt: interactive ? '' : 'none',
+    });
+    const about = await gd.getAbout(accessToken);
+    const folders = await gd.ensureWorkspaceFolders(accessToken);
+    gdSession.clientId = cid;
+    gdSession.email = about.email || gdSession.hintEmail;
+    gdSession.hintEmail = gdSession.email;
+    gdSession.folders = folders;
+    gdSession.quota = about;
+    ls.set('gdClientId', cid);
+    ls.set('gdEmail', gdSession.email);
+    await db.setMeta('gdClientId', cid);
+    await db.setMeta('gdEmail', gdSession.email);
+    await db.setMeta('storageMode', 'gdrive');
+    db.setCloudAdapter({
+      isConnected: () => gd.hasValidToken() && !!gdSession.folders?.rootId,
+      upload: async ({ name, blob, mime }) => {
+        const tk = gd.getCachedToken();
+        if (!tk || !gdSession.folders?.filesId) throw Object.assign(new Error('请先连接 Google Drive'), { code: 'NEED_AUTH' });
+        return gd.uploadBinaryFile(tk, gdSession.folders.filesId, { name, blob, mime });
+      },
+      download: async (fileId, mime, name) => {
+        const tk = gd.getCachedToken();
+        if (!tk) throw Object.assign(new Error('请先连接 Google Drive'), { code: 'NEED_AUTH' });
+        return gd.downloadBinaryFile(tk, fileId, mime, name);
+      },
+      remove: async (fileId) => {
+        const tk = gd.getCachedToken();
+        if (tk && fileId) await gd.deleteDriveFile(tk, fileId);
+      },
+      writeState: async (payload) => {
+        const tk = gd.getCachedToken();
+        if (!tk || !gdSession.folders?.rootId) throw Object.assign(new Error('请先连接 Google Drive'), { code: 'NEED_AUTH' });
+        const res = await gd.writeStateFile(tk, gdSession.folders.rootId, gdSession.stateFileId, payload);
+        if (res?.fileId) gdSession.stateFileId = res.fileId;
+        return res;
+      },
+    });
+    const remote = await gd.readStateFile(accessToken, folders.rootId);
+    if (remote) gdSession.stateFileId = remote.fileId;
+    t.close();
+    refreshStatus();
+    if (pullIfNewer && remote?.data && (remote.data.cards?.length || remote.data.columns?.length)) {
+      const localEmpty = state.cards.length === 0 && noteDocs().length === 0;
+      const noteCnt = remote.data.columns.filter((c) => c.kind === 'note-doc').length;
+      const ok = localEmpty || await confirmBox({
+        title: '发现 Google Drive 云端数据，是否同步到当前设备？',
+        body: `云端时间：${new Date(remote.data.updatedAt || Date.now()).toLocaleString('zh-CN')}，含 ${remote.data.cards.length} 张卡片、${noteCnt} 篇笔记与 ${remote.data.blobRefs?.length || 0} 个文件。`,
+        ok: '从云端加载',
+      });
+      if (ok) {
+        await db.applyAutoSnapshot({ ...remote.data, bytes: remote.bytes });
+        await load();
+        render();
+        queueThumbs();
+        toast(`已连接 Google Drive（${gdSession.email}）并同步 ${remote.data.cards.length} 张卡片`);
+        return true;
+      }
+    }
+    await db.flushAutoSnapshot();
+    toast(`已连接 Google Drive（${gdSession.email}）`);
+    return true;
+  } catch (e) {
+    t.close();
+    toast(`连接 Google Drive 失败：${e?.message || e}`, { error: true });
+    return false;
+  }
+}
+async function migrateLocalToCloud() {
+  if (!(await ensureAccess())) return;
+  const st = await db.storageStats();
+  const localCnt = st.idbCount + st.extCount;
+  if (!localCnt) return toast('当前没有需要上传的本地文件');
+  const ok = await confirmBox({
+    title: `将 ${localCnt} 个本地文件（${fmtSize(st.idbBytes + st.extBytes)}）上传到 Google Drive？`,
+    body: '文件会上传到你 Google Drive 的「方寸工作台/工作台文件」目录，以后换电脑或清缓存打开网页就能直接看见。',
+    ok: '开始上传',
+  });
+  if (!ok) return;
+  const t = toast(`正在上传到 Google Drive 0/${localCnt}…`, { sticky: true });
+  try {
+    const res = await db.migrateToCloud((i, n) => t.set(`正在上传到 Google Drive ${i}/${n}…`));
+    t.close();
+    toast(`已上传 ${res.moved} 个文件（${fmtSize(res.bytes)}）到 Google Drive${res.skipped ? `，跳过 ${res.skipped} 个缺失文件` : ''}`);
+    refreshStatus();
+  } catch (e) {
+    t.close();
+    toast(`上传中断：${e?.message || e}`, { error: true });
+  }
 }
 async function storagePanelHTML() {
   let persisted = false, used = 0, quota = 0;
@@ -7432,12 +7581,46 @@ async function storagePanelHTML() {
   const dir = await db.getDir();
   const perm = mode === 'folder' ? await db.dirPermission() : 'none';
   const snap = db.getSnapshotInfo();
+  const gdConnected = gd.hasValidToken() && !!gdSession.folders?.rootId;
+  const gdQuotaText = gdSession.quota?.limitBytes
+    ? `云盘已用 ${fmtSize(gdSession.quota.usageBytes)} / ${fmtSize(gdSession.quota.limitBytes)}`
+    : 'Google Drive 免费 15 GB';
   const snapLine = snap.at
     ? `自动快照：已同步 ${ago(snap.at)}（${fmtSize(snap.bytes || 0)} · 覆盖写入单一文件 ${db.STATE_FILE}，不会重复占用空间）`
     : (perm === 'granted' ? `自动快照：已开启（改动后自动覆盖写入单一文件 ${db.STATE_FILE}，不会重复占用空间）` : `自动快照：授权后自动覆盖写入 ${db.STATE_FILE}，不会重复占用空间`);
   const pct = quota ? Math.min(100, (used / quota) * 100) : 0;
   const supported = db.folderSupported();
   return `<h3>存储与容量</h3>
+    <div class="stor ${mode === 'gdrive' ? 'on' : ''}">
+      <div class="stor-head"><b>Google Drive 云端模式（免费 15 GB）</b>${mode === 'gdrive' ? '<span class="tag">当前使用</span>' : ''}</div>
+      ${mode === 'gdrive' && gdConnected ? `
+        <div class="stor-meta">已连接账号：${esc(gdSession.email || gdSession.hintEmail)} · ${esc(gdQuotaText)} · 云端文件 ${st.gdCount} 个（${fmtSize(st.gdBytes)}）</div>
+        <div class="stor-meta">云端目录：「${gd.FOLDER_ROOT_NAME}/${gd.FOLDER_FILES_NAME}」· ${snap.at && snap.cloud ? `上次同步 ${ago(snap.at)}` : '改动后自动同步至云端'}</div>
+        <div class="stor-act">
+          <button type="button" class="btn primary" data-st="gd-sync">立即同步云端</button>
+          <button type="button" class="btn" data-st="gd-pull">从云端拉取恢复</button>
+          ${(st.idbCount + st.extCount) ? `<button type="button" class="btn" data-st="gd-migrate">上传本地 ${st.idbCount + st.extCount} 个文件到云端</button>` : ''}
+          <button type="button" class="btn ghost" data-st="gd-disconnect">断开云端</button>
+        </div>`
+      : `
+        <p class="stor-note">打开网页即见云端数据，清浏览器缓存也不丢，文件直接存入你的 Google Drive「${gd.FOLDER_ROOT_NAME}」文件夹（仅申请 <code>drive.file</code> 最小权限，不会读取你的其他私人文件）。</p>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--text-2);margin:6px 0">
+          <span>Google OAuth Client ID（只需配置一次）</span>
+          <input type="text" id="gdClientIdInp" value="${esc(gdSession.clientId || '')}" placeholder="例如：123456789-xxx.apps.googleusercontent.com" style="height:32px;padding:0 9px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:12px">
+        </label>
+        <details style="font-size:12px;color:var(--text-2);margin:4px 0 8px">
+          <summary style="cursor:pointer;color:var(--accent)">查看 3 步免费获取 Client ID（免绑卡）</summary>
+          <ol style="margin:6px 0 0 18px;line-height:1.65">
+            <li>打开 <a href="https://console.cloud.google.com/" target="_blank" rel="noopener">Google Cloud Console</a> 新建或选择项目，搜索并启用 <b>Google Drive API</b>。</li>
+            <li>进入「OAuth 同意屏幕」选外部（External），在测试用户里添加 <b>${esc(gd.DEFAULT_HINT_EMAIL)}</b>。</li>
+            <li>进入「凭据 → 创建 OAuth 客户端 ID → Web 应用」，在「已获授权的 JavaScript 来源」填入 <b>https://ryanwang688.github.io</b>，复制生成的 Client ID 粘贴到上方。</li>
+          </ol>
+        </details>
+        <div class="stor-act">
+          <button type="button" class="btn primary" data-st="gd-connect">${mode === 'gdrive' ? '重新授权连接 Google Drive' : '连接 Google Drive（' + esc(gdSession.hintEmail) + '）'}</button>
+          ${mode === 'gdrive' ? '<button type="button" class="btn ghost" data-st="gd-disconnect">切回本地模式</button>' : ''}
+        </div>`}
+    </div>
     <div class="stor ${mode === 'idb' ? 'on' : ''}">
       <div class="stor-head"><b>浏览器数据库</b>${mode === 'idb' ? '<span class="tag">当前使用</span>' : ''}</div>
       <div class="bar"><span style="width:${pct.toFixed(1)}%" class="${pct > 80 ? 'hot' : ''}"></span></div>
@@ -7478,6 +7661,35 @@ async function storageInfo() {
     if (!b) return;
     const act = b.dataset.st;
     if (act === 'close') return close();
+    if (act === 'gd-connect') {
+      const cidVal = f.querySelector('#gdClientIdInp')?.value?.trim() || '';
+      const ok = await connectGoogleDrive({ clientIdInput: cidVal, interactive: true, pullIfNewer: true });
+      if (ok) return paint();
+      return;
+    }
+    if (act === 'gd-sync') {
+      await db.flushAutoSnapshot();
+      toast('已同步最新状态到 Google Drive ✓');
+      return paint();
+    }
+    if (act === 'gd-pull') {
+      close();
+      await connectGoogleDrive({ interactive: true, pullIfNewer: true });
+      return;
+    }
+    if (act === 'gd-migrate') {
+      close();
+      return migrateLocalToCloud();
+    }
+    if (act === 'gd-disconnect') {
+      gd.clearToken();
+      gdSession.folders = null;
+      gdSession.stateFileId = null;
+      await db.setMeta('storageMode', (await db.getDir()) ? 'folder' : 'idb');
+      refreshStatus();
+      toast('已断开 Google Drive 云端模式');
+      return paint();
+    }
     if (act === 'persist') { await requestPersist(); return paint(); }
     if (act === 'grant') { await db.dirPermission(true); await db.flushAutoSnapshot(); refreshStatus(); queueThumbs(); return paint(); }
     if (act === 'pick') { close(); return pickStorageFolder(); }
