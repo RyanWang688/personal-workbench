@@ -2315,33 +2315,46 @@ const pagesUrl = (r) => {
   return r.name.toLowerCase() === `${o}.github.io` ? `https://${r.name.toLowerCase()}/` : `https://${o}.github.io/${r.name}/`;
 };
 const MY_TEN_REPOS = [
-  'RyanWang688/shiju-prompt-toolbox',
-  'RyanWang688/pte-coach',
-  'RyanWang688/kettlebell-counter',
-  'RyanWang688/dance-portfolio',
-  'RyanWang688/memory-chambers',
-  'RyanWang688/jacaranda-corner',
-  'RyanWang688/DayOne_VisualReport',
-  'RyanWang688/day-one-mobile',
-  'RyanWang688/private-vault',
-  'RyanWang688/personal-workbench',
+  { full_name: 'RyanWang688/shiju-prompt-toolbox', name: 'shiju-prompt-toolbox', homepage: 'https://ryanwang688.github.io/shiju-prompt-toolbox/', description: '拾句 · 可视化个人提示词工具箱，支持分类、搜索与效果预览。', has_pages: true, topics: [] },
+  { full_name: 'RyanWang688/pte-coach', name: 'pte-coach', homepage: 'https://ryanwang688.github.io/pte-coach/', description: 'PTE Rise - 60-day PTE Academic training site', has_pages: true, topics: [] },
+  { full_name: 'RyanWang688/kettlebell-counter', name: 'kettlebell-counter', homepage: 'https://ryanwang688.github.io/kettlebell-counter/', description: 'Camera-based kettlebell swing counter with audible rep counts', has_pages: true, topics: [] },
+  { full_name: 'RyanWang688/dance-portfolio', name: 'dance-portfolio', homepage: 'https://ryanwang688.github.io/dance-portfolio/', description: 'UX/UI case study: D.A.N.C.E., an AI motion-capture dance coaching app', has_pages: true, topics: [] },
+  { full_name: 'RyanWang688/memory-chambers', name: 'memory-chambers', homepage: 'https://ryanwang688.github.io/memory-chambers/', description: '', has_pages: true, topics: [] },
+  { full_name: 'RyanWang688/jacaranda-corner', name: 'jacaranda-corner', homepage: 'https://ryanwang688.github.io/jacaranda-corner/', description: 'Interactive Three.js diorama of a Sydney street corner under jacaranda trees', has_pages: true, topics: [] },
+  { full_name: 'RyanWang688/DayOne_VisualReport', name: 'DayOne_VisualReport', homepage: 'https://ryanwang688.github.io/DayOne_VisualReport/', description: 'Visual Report — an interactive HTML portfolio showcasing visual stories, reports, and creative projects.', has_pages: true, topics: [] },
+  { full_name: 'RyanWang688/day-one-mobile', name: 'day-one-mobile', homepage: 'https://ryanwang688.github.io/day-one-mobile/', description: 'Day One mobile web app — Melbourne short trips and everyday scenario practice.', has_pages: true, topics: [] },
+  { full_name: 'RyanWang688/private-vault', name: 'private-vault', homepage: 'https://ryanwang688.github.io/private-vault/', description: 'Encrypted personal vault', has_pages: true, topics: [] },
+  { full_name: 'RyanWang688/personal-workbench', name: 'personal-workbench', homepage: 'https://ryanwang688.github.io/personal-workbench/', description: '方寸 · 个人工作台', has_pages: true, topics: [] },
 ];
 async function importMyTenWorks() {
   const have = new Set(works().map((w) => (w.repo || '').toLowerCase()));
-  const todo = MY_TEN_REPOS.filter((n) => !have.has(n.toLowerCase()));
+  const todo = MY_TEN_REPOS.filter((r) => !have.has(r.full_name.toLowerCase()));
   if (!todo.length) return toast('这 10 个作品都已经在你的方寸里了 ✓');
-  const t = toast(`正在读取 ${todo.length} 个作品…`, { sticky: true });
-  const repos = [];
-  for (const n of todo) {
-    try { repos.push(await gh(`/repos/${n}`)); } catch (e) {
-      if (e?.code === 'RATE') { t.close(); return toast(e.message, { error: true }); }
-    }
-  }
-  t.close();
-  if (!repos.length) return toast('暂时未能读取仓库信息，请稍后重试', { error: true });
-  await createWorksFromRepos(repos, allWorkCats()[0] || '网站');
+  const cat = allWorkCats()[0] || '网站';
+  const base = works().length;
+  const now = Date.now();
+  const list = todo.map((r, i) => ({
+    id: uid(),
+    kind: 'work',
+    order: (base + i) * 1024,
+    title: r.name,
+    url: r.homepage,
+    repo: r.full_name,
+    desc: r.description || '',
+    tags: r.topics || [],
+    cat,
+    status: 'live',
+    createdAt: now,
+    updatedAt: now,
+    logs: [],
+  }));
+  await db.putMany('columns', list);
+  state.areas.push(...list);
+  invalidateIndexes();
+  render();
+  refreshStatus();
   await db.flushAutoSnapshot().catch(() => {});
-  toast(`已添加 ${repos.length} 个作品并触发云端同步 ✓`);
+  toast(`已秒加 ${list.length} 个作品并触发云端同步 ✓（无需消耗 GitHub 次数）`);
 }
 
 async function importFromGitHub() {
