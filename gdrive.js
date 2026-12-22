@@ -12,9 +12,43 @@ const UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
 const GIS_SRC = 'https://accounts.google.com/gsi/client';
 const MULTIPART_LIMIT = 5 * 1024 * 1024; // <= 5 MB 走 multipart，> 5 MB 走断点续传
 
+const TOKEN_STORE_KEY = 'wb:gdToken';
 let gisLoadPromise = null;
 let cachedToken = null;
 let cachedTokenExp = 0;
+
+function loadStoredToken() {
+  if (cachedToken) return;
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(TOKEN_STORE_KEY) : null;
+    if (!raw) return;
+    const rec = JSON.parse(raw);
+    if (rec?.token && Number(rec.exp) > Date.now() + 30_000) {
+      cachedToken = rec.token;
+      cachedTokenExp = Number(rec.exp);
+    } else if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(TOKEN_STORE_KEY);
+    }
+  } catch {}
+}
+
+function saveStoredToken(token, exp) {
+  cachedToken = token;
+  cachedTokenExp = exp;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(TOKEN_STORE_KEY, JSON.stringify({ token, exp }));
+    }
+  } catch {}
+}
+
+function dropStoredToken() {
+  cachedToken = null;
+  cachedTokenExp = 0;
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.removeItem(TOKEN_STORE_KEY);
+  } catch {}
+}
 
 export function escapeDriveQueryValue(str = '') {
   return String(str).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
@@ -46,7 +80,13 @@ export function buildMultipartBody({ metadata, content, contentType = 'applicati
 }
 
 export function hasValidToken() {
+  loadStoredToken();
   return Boolean(cachedToken && Date.now() < cachedTokenExp - 30_000);
+}
+
+export function getTokenRemainingMs() {
+  loadStoredToken();
+  return cachedToken ? Math.max(0, cachedTokenExp - Date.now()) : 0;
 }
 
 export function getCachedToken() {
@@ -57,8 +97,7 @@ export function clearToken() {
   if (cachedToken && typeof window !== 'undefined' && window.google?.accounts?.oauth2?.revoke) {
     try { window.google.accounts.oauth2.revoke(cachedToken, () => {}); } catch {}
   }
-  cachedToken = null;
-  cachedTokenExp = 0;
+  dropStoredToken();
 }
 
 export function loadGisScript() {
@@ -103,8 +142,7 @@ export async function requestAccessToken({ clientId, hintEmail = DEFAULT_HINT_EM
           return reject(new Error('未获取到 Google 授权令牌'));
         }
         const expiresIn = Math.max(60, Number(resp.expires_in) || 3500);
-        cachedToken = resp.access_token;
-        cachedTokenExp = Date.now() + expiresIn * 1000;
+        saveStoredToken(resp.access_token, Date.now() + expiresIn * 1000);
         resolve({ accessToken: cachedToken, expiresAt: cachedTokenExp });
       },
       error_callback: (err) => {
@@ -119,8 +157,7 @@ async function driveFetch(url, token, options = {}) {
   const headers = { ...(options.headers || {}), Authorization: `Bearer ${token}` };
   const res = await fetch(url, { ...options, headers });
   if (res.status === 401) {
-    cachedToken = null;
-    cachedTokenExp = 0;
+    dropStoredToken();
     const err = new Error('Google Drive 授权已过期，请重新点击授权');
     err.code = 'NEED_AUTH';
     throw err;

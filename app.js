@@ -1,5 +1,5 @@
 import * as db from './db.js?v=11';
-import * as gd from './gdrive.js?v=1';
+import * as gd from './gdrive.js?v=2';
 import * as team from './team.js?v=2';
 import * as pv from './preview.js?v=7';
 import * as collab from './collab.js?v=8';
@@ -7533,21 +7533,56 @@ async function ensureAccess() {
     return false;
   } catch { return true; }
 }
-async function connectGoogleDrive({ clientIdInput = null, interactive = true, pullIfNewer = true } = {}) {
+function attachGdriveAdapter() {
+  db.setCloudAdapter({
+    isConnected: () => gd.hasValidToken() && !!gdSession.folders?.rootId,
+    upload: async ({ name, blob, mime }) => {
+      const tk = gd.getCachedToken();
+      if (!tk || !gdSession.folders?.filesId) throw Object.assign(new Error('请先连接 Google Drive'), { code: 'NEED_AUTH' });
+      return gd.uploadBinaryFile(tk, gdSession.folders.filesId, { name, blob, mime });
+    },
+    download: async (fileId, mime, name) => {
+      const tk = gd.getCachedToken();
+      if (!tk) throw Object.assign(new Error('请先连接 Google Drive'), { code: 'NEED_AUTH' });
+      return gd.downloadBinaryFile(tk, fileId, mime, name);
+    },
+    remove: async (fileId) => {
+      const tk = gd.getCachedToken();
+      if (tk && fileId) await gd.deleteDriveFile(tk, fileId);
+    },
+    writeState: async (payload) => {
+      const tk = gd.getCachedToken();
+      if (!tk || !gdSession.folders?.rootId) throw Object.assign(new Error('请先连接 Google Drive'), { code: 'NEED_AUTH' });
+      const res = await gd.writeStateFile(tk, gdSession.folders.rootId, gdSession.stateFileId, payload);
+      if (res?.fileId) {
+        gdSession.stateFileId = res.fileId;
+        ls.set('gdStateFileId', res.fileId);
+      }
+      return res;
+    },
+  });
+}
+
+async function connectGoogleDrive({ clientIdInput = null, interactive = true, pullIfNewer = true, silent = false } = {}) {
   const cid = gd.normalizeClientId(clientIdInput ?? gdSession.clientId ?? (await db.getMeta('gdClientId', '')));
   if (!cid) {
-    toast('请先填写 Google OAuth Client ID', { error: true });
+    if (!silent) toast('请先填写 Google OAuth Client ID', { error: true });
     return false;
   }
-  const t = toast('正在连接 Google Drive…', { sticky: true });
+  const t = silent ? null : toast('正在连接 Google Drive…', { sticky: true });
   try {
-    const { accessToken } = await gd.requestAccessToken({
-      clientId: cid,
-      hintEmail: gdSession.hintEmail || gd.DEFAULT_HINT_EMAIL,
-      prompt: interactive ? '' : 'none',
-    });
+    let accessToken = silent ? gd.getCachedToken() : null;
+    if (!accessToken) {
+      ({ accessToken } = await gd.requestAccessToken({
+        clientId: cid,
+        hintEmail: gdSession.hintEmail || gd.DEFAULT_HINT_EMAIL,
+        prompt: interactive ? '' : 'none',
+      }));
+    }
     const about = await gd.getAbout(accessToken);
-    const folders = await gd.ensureWorkspaceFolders(accessToken);
+    const folders = gdSession.folders?.rootId && silent
+      ? gdSession.folders
+      : await gd.ensureWorkspaceFolders(accessToken);
     gdSession.clientId = cid;
     gdSession.email = about.email || gdSession.hintEmail;
     gdSession.hintEmail = gdSession.email;
@@ -7555,62 +7590,76 @@ async function connectGoogleDrive({ clientIdInput = null, interactive = true, pu
     gdSession.quota = about;
     ls.set('gdClientId', cid);
     ls.set('gdEmail', gdSession.email);
+    ls.set('gdFolders', folders);
     await db.setMeta('gdClientId', cid);
     await db.setMeta('gdEmail', gdSession.email);
     await db.setMeta('storageMode', 'gdrive');
-    db.setCloudAdapter({
-      isConnected: () => gd.hasValidToken() && !!gdSession.folders?.rootId,
-      upload: async ({ name, blob, mime }) => {
-        const tk = gd.getCachedToken();
-        if (!tk || !gdSession.folders?.filesId) throw Object.assign(new Error('请先连接 Google Drive'), { code: 'NEED_AUTH' });
-        return gd.uploadBinaryFile(tk, gdSession.folders.filesId, { name, blob, mime });
-      },
-      download: async (fileId, mime, name) => {
-        const tk = gd.getCachedToken();
-        if (!tk) throw Object.assign(new Error('请先连接 Google Drive'), { code: 'NEED_AUTH' });
-        return gd.downloadBinaryFile(tk, fileId, mime, name);
-      },
-      remove: async (fileId) => {
-        const tk = gd.getCachedToken();
-        if (tk && fileId) await gd.deleteDriveFile(tk, fileId);
-      },
-      writeState: async (payload) => {
-        const tk = gd.getCachedToken();
-        if (!tk || !gdSession.folders?.rootId) throw Object.assign(new Error('请先连接 Google Drive'), { code: 'NEED_AUTH' });
-        const res = await gd.writeStateFile(tk, gdSession.folders.rootId, gdSession.stateFileId, payload);
-        if (res?.fileId) gdSession.stateFileId = res.fileId;
-        return res;
-      },
-    });
+    attachGdriveAdapter();
     const remote = await gd.readStateFile(accessToken, folders.rootId);
-    if (remote) gdSession.stateFileId = remote.fileId;
-    t.close();
+    if (remote) {
+      gdSession.stateFileId = remote.fileId;
+      ls.set('gdStateFileId', remote.fileId);
+    }
+    t?.close();
     refreshStatus();
     if (pullIfNewer && remote?.data && (remote.data.cards?.length || remote.data.columns?.length)) {
       const localEmpty = state.cards.length === 0 && noteDocs().length === 0;
+      const localChange = await db.getMeta('lastChange', 0);
+      const remoteNewer = Number(remote.data.updatedAt || 0) > Number(localChange || 0) + 5000;
       const noteCnt = remote.data.columns.filter((c) => c.kind === 'note-doc').length;
-      const ok = localEmpty || await confirmBox({
+      const ok = localEmpty || (silent && remoteNewer) || (!silent && await confirmBox({
         title: '发现 Google Drive 云端数据，是否同步到当前设备？',
         body: `云端时间：${new Date(remote.data.updatedAt || Date.now()).toLocaleString('zh-CN')}，含 ${remote.data.cards.length} 张卡片、${noteCnt} 篇笔记与 ${remote.data.blobRefs?.length || 0} 个文件。`,
         ok: '从云端加载',
-      });
+      }));
       if (ok) {
         await db.applyAutoSnapshot({ ...remote.data, bytes: remote.bytes });
         await load();
         render();
         queueThumbs();
-        toast(`已连接 Google Drive（${gdSession.email}）并同步 ${remote.data.cards.length} 张卡片`);
+        if (!silent) toast(`已连接 Google Drive（${gdSession.email}）并同步 ${remote.data.cards.length} 张卡片`);
         return true;
       }
     }
     await db.flushAutoSnapshot();
-    toast(`已连接 Google Drive（${gdSession.email}）`);
+    if (!silent) toast(`已连接 Google Drive（${gdSession.email}）`);
     return true;
   } catch (e) {
-    t.close();
-    toast(`连接 Google Drive 失败：${e?.message || e}`, { error: true });
+    t?.close();
+    if (!silent) toast(`连接 Google Drive 失败：${e?.message || e}`, { error: true });
     return false;
   }
+}
+
+let gdKeepAliveTimer = 0;
+async function autoResumeGoogleDrive() {
+  try {
+    const mode = await db.storageMode();
+    if (mode !== 'gdrive') return;
+    if (!gdSession.folders?.rootId) {
+      const savedFolders = ls.get('gdFolders', null);
+      if (savedFolders?.rootId) gdSession.folders = savedFolders;
+    }
+    if (!gdSession.stateFileId) {
+      const savedStateId = ls.get('gdStateFileId', '');
+      if (savedStateId) gdSession.stateFileId = savedStateId;
+    }
+    if (gd.hasValidToken() && gdSession.folders?.rootId) {
+      attachGdriveAdapter();
+      refreshStatus();
+      connectGoogleDrive({ interactive: false, pullIfNewer: true, silent: true }).catch(() => {});
+    } else {
+      await connectGoogleDrive({ interactive: false, pullIfNewer: true, silent: true }).catch(() => {});
+    }
+    if (!gdKeepAliveTimer) {
+      gdKeepAliveTimer = setInterval(async () => {
+        if ((await db.storageMode()) !== 'gdrive') return;
+        if (gd.getTokenRemainingMs() < 10 * 60e3 && navigator.onLine) {
+          connectGoogleDrive({ interactive: false, pullIfNewer: false, silent: true }).catch(() => {});
+        }
+      }, 5 * 60e3);
+    }
+  } catch {}
 }
 async function migrateLocalToCloud() {
   if (!(await ensureAccess())) return;
@@ -12535,6 +12584,7 @@ window.addEventListener('hashchange', () => { handleQuickNoteHash(); });
     addReposFromLink();
     await initCollabFromUrl();
     await initTeamFromUrl();
+    autoResumeGoogleDrive();
     if (isCanvas(state.view)) ensureAutoCanvasCollab(state.view);
     await sweepExpired();
     setInterval(sweepExpired, 3600e3);
