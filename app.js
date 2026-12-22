@@ -11723,7 +11723,6 @@ const GOOGLE_G_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#4
 
 function updateTeamChip() {
   const acctBtn = $('#accountBtn');
-  const invBtn = $('#inviteTopBtn');
   if (acctBtn) {
     if (teamState.user) {
       const display = teamState.user.displayName || (teamState.user.email || '').split('@')[0] || '我';
@@ -11737,10 +11736,6 @@ function updateTeamChip() {
       acctBtn.setAttribute('aria-label', '登录账号与协作空间');
       acctBtn.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 19.5a7 7 0 0 1 14 0"/></svg><span>登录</span>`;
     }
-  }
-  if (invBtn) {
-    invBtn.hidden = !teamState.user;
-    invBtn.title = teamState.activeWs ? `邀请成员加入「${teamState.activeWs.name}」` : '创建空间并邀请成员';
   }
 }
 

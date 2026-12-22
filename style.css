@@ -3445,9 +3445,8 @@ body.quicknote-app .ne-b-h3 .ne-ce,
 
 @media (max-width: 720px) {
   .acct-slot { margin-left: 0; padding-left: 6px; }
-  .acct-name, .invite-top-btn span { display: none; }
+  .acct-name { display: none; }
   .acct-btn.signed-in { padding: 3px; }
-  .invite-top-btn { padding: 0 9px; }
 }
 
 /* ---------- 多看板切换栏 & 单项隔离共享提示 ---------- */
