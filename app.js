@@ -227,12 +227,18 @@ async function changed() {
   if (!isCollabSuppressed() && !collabSession) channel?.postMessage('changed');
   render();
   refreshStatus();
-  if (!isCollabSuppressed()) scheduleCollabSync();
+  if (!isCollabSuppressed()) {
+    scheduleCollabSync();
+    scheduleActiveSharedCloudSave();
+  }
 }
 async function saveCard(card) {
   card.updatedAt = Date.now();
   await db.put('cards', card);
-  if (!isCollabSuppressed()) scheduleCollabSync();
+  if (!isCollabSuppressed()) {
+    scheduleCollabSync();
+    scheduleActiveSharedCloudSave();
+  }
 }
 async function saveArea(a) {
   if (!isCollabSuppressed() && a?.kind === 'canvas') stampCanvasMutations(a);
@@ -10050,7 +10056,7 @@ function renderCollabUI() {
 }
 
 function buildCollabPeersListHTML(st) {
-  const modeLabel = st.rtcStatus === 'connected' ? 'WebRTC 跨网直连 + 同机极速已就绪' : '同机多窗口极速直连（正在连接公网信令…）';
+  const modeLabel = st.rtcStatus === 'connected' ? '实时同步已就绪' : '正在连接实时通道…';
   return [
     `<li class="cp-peer">
       <span class="cp-peer-av" style="--c:${esc(st.self.color)}">${esc(collabInitial(st.self.name))}</span>
@@ -10252,7 +10258,11 @@ function stopCollabTabLease() {
 }
 window.addEventListener('beforeunload', stopCollabTabLease);
 
+let collabStartSeq = 0;
+let collabStartingCanvas = '';
+
 async function startCollabRoom(customRoomId = '', { autoCopy = true, quiet = false, isJoining = false, autoShared = false, canvasId = '', syncUrl = true } = {}) {
+  const mySeq = ++collabStartSeq;
   let cvId = canvasId || (isCanvas(state.view) ? state.view : canvases()[0]?.id);
   if (!cvId) {
     const a = { id: uid(), kind: 'canvas', title: '协作画布', order: 0, shapes: [], links: [] };
@@ -10261,11 +10271,13 @@ async function startCollabRoom(customRoomId = '', { autoCopy = true, quiet = fal
     invalidateIndexes();
     cvId = a.id;
   }
+  if (mySeq !== collabStartSeq) return;
   if (!autoShared && state.view !== cvId) {
     setView(cvId);
     render();
   }
   const roomId = collab.normalizeRoomId(customRoomId) || collab.generateRoomId();
+  collabStartingCanvas = cvId;
   if (collabSession) {
     collabSession.stop();
     collabSession = null;
@@ -10281,7 +10293,7 @@ async function startCollabRoom(customRoomId = '', { autoCopy = true, quiet = fal
     try { sessionStorage.setItem('wb:collabHostRoom', roomId); } catch {}
   }
 
-  collabSession = new collab.CollabSession({
+  const session = new collab.CollabSession({
     roomId,
     canvasId: cvId,
     joining: joinMode,
@@ -10290,6 +10302,7 @@ async function startCollabRoom(customRoomId = '', { autoCopy = true, quiet = fal
     getSnapshot: () => (collabSession?.joining ? null : buildCanvasSnapshot(collabSession?.canvasId || cvId)),
     getBlobById: async (cardId, kind) => (kind === 'thumb' ? db.getThumb(cardId) : db.getBlob(cardId)),
     onEvent: (type, detail) => {
+      if (collabSession !== session) return;
       if (type === 'self-update') {
         if (detail?.color && tabCollabProfile) tabCollabProfile.color = detail.color;
         renderCollabUI();
@@ -10324,16 +10337,22 @@ async function startCollabRoom(customRoomId = '', { autoCopy = true, quiet = fal
     },
   });
 
-  collabSession.autoShared = Boolean(autoShared);
-  collabSession.wsId = autoShared ? (shareMap[`canvas:${cvId}`] || '') : '';
-  await collabSession.start();
-  if (syncUrl) setRoomUrlParam(collabSession.roomId);
+  collabSession = session;
+  session.autoShared = Boolean(autoShared);
+  session.wsId = autoShared ? (shareMap[`canvas:${cvId}`] || '') : '';
+  await session.start();
+  if (collabStartingCanvas === cvId) collabStartingCanvas = '';
+  if (mySeq !== collabStartSeq || collabSession !== session) {
+    try { session.stop(); } catch {}
+    return;
+  }
+  if (syncUrl) setRoomUrlParam(session.roomId);
   renderCollabUI();
   if (!$('#collabPopover').hidden) renderCollabPopover();
   renderCollabOverlay();
 
   if (autoCopy) {
-    await copyTextWithToast(getInviteMessage(collabSession.roomId), '已开启多人协作并复制邀请，发给同伴打开即可一起编辑');
+    await copyTextWithToast(getInviteMessage(session.roomId), '已开启多人协作并复制邀请，发给同伴打开即可一起编辑');
   } else if (!quiet && !sameBrowserActive) {
     toast('已加入多人实时协作');
   }
@@ -11742,7 +11761,9 @@ function updateTeamChip() {
 const RTYPE_LABEL = { board: '看板', folder: '项目区', canvas: '画板' };
 const shareMap = ls.get('resourceShareMap', {}) || {};
 const saveShareMap = () => ls.set('resourceShareMap', shareMap);
-let sharedCanvasCloudTimer = 0;
+const sharedCloudTimers = new Map();
+const sharedCloudPayloads = new Map();
+const sharedPushQueues = new Map();
 
 function collabRoomForCanvasWs(wsId) {
   const clean = String(wsId || '').toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 24);
@@ -11755,6 +11776,7 @@ function ensureAutoCanvasCollab(cvId) {
   if (!wsId) return;
   const roomId = collabRoomForCanvasWs(wsId);
   if (!roomId) return;
+  if (collabStartingCanvas === cvId) return;
   if (collabSession && collabSession.canvasId === cvId && collabSession.roomId === roomId) {
     collabSession.autoShared = true;
     collabSession.wsId = wsId;
@@ -11766,21 +11788,56 @@ function ensureAutoCanvasCollab(cvId) {
   startCollabRoom(roomId, { autoCopy: false, quiet: true, isJoining: false, autoShared: true, canvasId: cvId, syncUrl: false }).catch(() => {});
 }
 
-function scheduleSharedCanvasCloudSave(cvId) {
-  if (!cvId || !isCanvas(cvId)) return;
-  const wsId = shareMap[`canvas:${cvId}`];
+function scheduleSharedResourceCloudSave(resourceType, resourceId) {
+  if (!resourceType || !resourceId) return;
+  const key = `${resourceType}:${resourceId}`;
+  const wsId = shareMap[key];
   if (!wsId || !teamState.user || !team.isInitialized()) return;
   const ws = teamState.activeWsId === wsId ? teamState.activeWs : teamState.workspaces.find((w) => w.id === wsId);
   const role = ws?.members?.[teamState.user.uid];
   if (role !== 'owner' && role !== 'editor') return;
-  clearTimeout(sharedCanvasCloudTimer);
-  sharedCanvasCloudTimer = setTimeout(() => {
-    sharedCanvasCloudTimer = 0;
-    const cv = area(cvId);
-    if (!cv || !shareMap[`canvas:${cvId}`]) return;
-    pushScopedResource(wsId, { resourceType: 'canvas', resourceId: cvId, title: cv.title || '画板' }, { silent: true });
+  const prev = sharedCloudTimers.get(key);
+  if (prev) clearTimeout(prev);
+  const title = resourceType === 'board'
+    ? (boards().find((b) => b.id === resourceId)?.title || '看板')
+    : (area(resourceId)?.title || RTYPE_LABEL[resourceType] || '项目');
+  sharedCloudPayloads.set(key, { wsId, resourceType, resourceId, title });
+  const tid = setTimeout(() => {
+    sharedCloudTimers.delete(key);
+    const job = sharedCloudPayloads.get(key);
+    sharedCloudPayloads.delete(key);
+    if (!job || !shareMap[key]) return;
+    pushScopedResource(job.wsId, job, { silent: true });
   }, 1200);
+  sharedCloudTimers.set(key, tid);
 }
+
+function scheduleSharedCanvasCloudSave(cvId) {
+  scheduleSharedResourceCloudSave('canvas', cvId);
+}
+
+function scheduleActiveSharedCloudSave() {
+  if (isCanvas(state.view)) return scheduleSharedResourceCloudSave('canvas', state.view);
+  if (state.view === BOARD) return scheduleSharedResourceCloudSave('board', currentBoardId());
+  if (state.view === ARCHIVE) {
+    const f = openFolder();
+    if (f) return scheduleSharedResourceCloudSave('folder', f);
+  }
+}
+
+function flushPendingSharedCloudSaves() {
+  for (const [key, tid] of sharedCloudTimers) {
+    clearTimeout(tid);
+    sharedCloudTimers.delete(key);
+    const job = sharedCloudPayloads.get(key);
+    sharedCloudPayloads.delete(key);
+    if (job && shareMap[key]) pushScopedResource(job.wsId, job, { silent: true });
+  }
+}
+window.addEventListener('pagehide', flushPendingSharedCloudSaves);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') flushPendingSharedCloudSaves();
+});
 
 function collectScopedRecords(resourceType, resourceId) {
   const cols = [];
@@ -11811,64 +11868,111 @@ function collectScopedRecords(resourceType, resourceId) {
 }
 
 async function pushScopedResource(wsId, { resourceType, resourceId, title }, { silent = false } = {}) {
-  const ws = teamState.activeWsId === wsId ? teamState.activeWs : teamState.workspaces.find((w) => w.id === wsId);
-  const role = ws?.members?.[teamState.user?.uid];
-  if (role !== 'owner' && role !== 'editor') {
-    if (!silent) toast('你当前是只读成员，无法推送修改', { error: true });
-    return;
-  }
-  const { cols, cards } = collectScopedRecords(resourceType, resourceId);
-  const t = silent ? null : toast(`正在同步${RTYPE_LABEL[resourceType] || '项目'}「${title}」…`, { sticky: true });
-  try {
-    await team.upsertSharedItem(wsId, {
-      id: '__meta__',
-      kind: 'share-meta',
-      title,
-      data: { resourceType, resourceId, title },
-    });
-    let done = 0;
-    const total = cols.length + cards.length;
-    for (const col of cols) {
-      await team.upsertSharedItem(wsId, { id: `col_${col.id}`, kind: 'column-rec', title: col.title || col.kind || '区域', data: col });
-      done++;
-      if (t && (done % 10 === 0 || done === total)) t.set(`正在同步 ${done}/${total}…`);
+  const prev = sharedPushQueues.get(wsId) || Promise.resolve();
+  const task = prev.catch(() => {}).then(async () => {
+    const ws = teamState.activeWsId === wsId ? teamState.activeWs : teamState.workspaces.find((w) => w.id === wsId);
+    const role = ws?.members?.[teamState.user?.uid];
+    if (role !== 'owner' && role !== 'editor') {
+      if (!silent) toast('你当前是只读成员，无法推送修改', { error: true });
+      return;
     }
-    for (const card of cards) {
-      await team.upsertSharedItem(wsId, { id: `card_${card.id}`, kind: 'card-rec', title: card.name || card.title || '卡片', data: card });
-      done++;
-      if (t && (done % 20 === 0 || done === total)) t.set(`正在同步 ${done}/${total}…`);
-    }
-    if (!silent) {
-      await team.logActivity(wsId, {
-        kind: resourceType,
-        summary: `${teamState.user.displayName || teamState.user.email || '协作者'} 同步了${RTYPE_LABEL[resourceType] || ''}「${title}」（${cards.length} 项）`,
-        targetId: resourceId,
+    const { cols, cards } = collectScopedRecords(resourceType, resourceId);
+    const t = silent ? null : toast(`正在同步${RTYPE_LABEL[resourceType] || '项目'}「${title}」…`, { sticky: true });
+    let skipped = 0;
+    try {
+      await team.upsertSharedItem(wsId, {
+        id: '__meta__',
+        kind: 'share-meta',
+        title,
+        data: { resourceType, resourceId, title },
       });
-      t.close();
-      toast(`已同步「${title}」（仅限此项，共 ${cols.length} 个结构与 ${cards.length} 张卡片）`);
+      let done = 0;
+      const total = cols.length + cards.length;
+      for (const col of cols) {
+        try {
+          await team.upsertSharedItem(wsId, { id: `col_${col.id}`, kind: 'column-rec', title: col.title || col.kind || '区域', data: col });
+        } catch (err) {
+          skipped++;
+          console.warn('skip oversized/failed col sync', col.id, err);
+        }
+        done++;
+        if (t && (done % 10 === 0 || done === total)) t.set(`正在同步 ${done}/${total}…`);
+      }
+      for (const card of cards) {
+        try {
+          await team.upsertSharedItem(wsId, { id: `card_${card.id}`, kind: 'card-rec', title: card.name || card.title || '卡片', data: card });
+        } catch (err) {
+          skipped++;
+          console.warn('skip oversized/failed card sync', card.id, err);
+        }
+        done++;
+        if (t && (done % 20 === 0 || done === total)) t.set(`正在同步 ${done}/${total}…`);
+      }
+      if (!silent) {
+        await team.logActivity(wsId, {
+          kind: resourceType,
+          summary: `${teamState.user.displayName || teamState.user.email || '协作者'} 同步了${RTYPE_LABEL[resourceType] || ''}「${title}」（${cards.length - skipped} 项）`,
+          targetId: resourceId,
+        });
+        t.close();
+        toast(skipped ? `已同步「${title}」（${skipped} 项过大已跳过）` : `已同步「${title}」（共 ${cols.length} 个结构与 ${cards.length} 张卡片）`);
+      }
+    } catch (e) {
+      if (t) {
+        t.close();
+        toast(`同步失败：${e?.message || e}`, { error: true });
+      }
     }
-  } catch (e) {
-    if (t) {
-      t.close();
-      toast(`同步失败：${e?.message || e}`, { error: true });
-    }
-  }
+  });
+  sharedPushQueues.set(wsId, task);
+  return task;
 }
 
 async function applySharedItemsToLocal(items = [], { jumpOnMeta = false } = {}) {
   if (!items.length) return;
   let meta = null;
-  const cols = [];
-  const cards = [];
+  const colsToPut = [];
+  const cardsToPut = [];
+  const cardIdsToDelete = [];
+  const localAreaMap = new Map(state.areas.map((a) => [a.id, a]));
+  const localCardMap = new Map(state.cards.map((c) => [c.id, c]));
+
   for (const it of items) {
-    if (!it?.parsedData || it.deleted) continue;
-    if (it.id === '__meta__' || it.kind === 'share-meta') meta = it.parsedData;
-    else if (it.kind === 'column-rec') cols.push(it.parsedData);
-    else if (it.kind === 'card-rec') cards.push(it.parsedData);
+    if (!it) continue;
+    if (it.deleted) {
+      if (it.kind === 'card-rec' && typeof it.id === 'string' && it.id.startsWith('card_')) {
+        cardIdsToDelete.push(it.id.slice(5));
+      }
+      continue;
+    }
+    if (!it.parsedData) continue;
+    if (it.id === '__meta__' || it.kind === 'share-meta') {
+      meta = it.parsedData;
+    } else if (it.kind === 'column-rec') {
+      const remoteCol = it.parsedData;
+      const localCol = localAreaMap.get(remoteCol.id);
+      if (remoteCol.kind === 'canvas' && localCol?.kind === 'canvas') {
+        const merged = collab.mergeBoardState(localCol, remoteCol, collabSession?.tombstones || {});
+        colsToPut.push({ ...localCol, ...remoteCol, shapes: merged.shapes, links: merged.links, comments: merged.comments });
+      } else {
+        colsToPut.push(remoteCol);
+      }
+    } else if (it.kind === 'card-rec') {
+      const remoteCard = it.parsedData;
+      const localCard = localCardMap.get(remoteCard.id);
+      // Last-Write-Wins：不让旧的云端快照覆盖本地刚编辑的新卡片
+      if (!localCard || (Number(remoteCard.updatedAt) || 0) >= (Number(localCard.updatedAt) || 0)) {
+        cardsToPut.push(remoteCard);
+      }
+    }
   }
-  if (cols.length) await db.putMany('columns', cols);
-  if (cards.length) await db.putMany('cards', cards);
-  if (cols.length || cards.length) {
+  if (colsToPut.length) await db.putMany('columns', colsToPut);
+  if (cardsToPut.length) await db.putMany('cards', cardsToPut);
+  for (const cid of cardIdsToDelete) {
+    if (localCardMap.has(cid)) await db.del('cards', cid).catch(() => {});
+  }
+  if (colsToPut.length || cardsToPut.length || cardIdsToDelete.length) {
+    const busyEditing = Boolean(bd?.moved || cardDrag?.moved || editingShape);
     await load();
     if (jumpOnMeta && meta?.resourceType && meta?.resourceId) {
       if (meta.resourceType === 'board') {
@@ -11881,7 +11985,7 @@ async function applySharedItemsToLocal(items = [], { jumpOnMeta = false } = {}) 
       } else if (meta.resourceType === 'canvas') {
         setView(meta.resourceId);
       }
-    } else {
+    } else if (!busyEditing) {
       render();
     }
     refreshStatus();
@@ -12178,7 +12282,7 @@ async function ensureTeamInit() {
     teamState.ready = true;
     return true;
   } catch (e) {
-    toast(`初始化 Firebase 失败：${e?.message || e}`, { error: true });
+    toast(`云端协作连接失败：${e?.message || e}`, { error: true });
     return false;
   }
 }

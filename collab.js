@@ -117,32 +117,34 @@ export function mergeComments(localComments = [], remoteComments = [], tombstone
   for (const cm of localComments || []) {
     if (!cm?.id) continue;
     const u = Number(cm._u || cm.createdAt || 1);
-    if ((tombstones[cm.id] || 0) >= u) continue;
     const replies = mergeReplies(cm.replies, []);
     const maxRU = replies.reduce((m, r) => Math.max(m, Number(r._u || r.createdAt || 0)), 0);
-    map.set(cm.id, clonePlain({ ...cm, replies, _u: Math.max(u, maxRU) }));
+    if ((tombstones[cm.id] || 0) >= Math.max(u, maxRU)) continue;
+    map.set(cm.id, clonePlain({ ...cm, replies, _u: u }));
   }
 
   for (const cm of remoteComments || []) {
     if (!cm?.id) continue;
     const u = Number(cm._u || cm.createdAt || 1);
-    if ((tombstones[cm.id] || 0) >= u) {
-      const cur = map.get(cm.id);
-      if (cur && (tombstones[cm.id] || 0) >= (cur._u || 1)) map.delete(cm.id);
-      continue;
-    }
     const cur = map.get(cm.id);
+    if (tombstones[cm.id]) {
+      const deadAt = tombstones[cm.id];
+      const curMax = cur ? Math.max(Number(cur._u || cur.createdAt || 1), (cur.replies || []).reduce((m, r) => Math.max(m, Number(r._u || r.createdAt || 0)), 0)) : 0;
+      const remMax = Math.max(u, (cm.replies || []).reduce((m, r) => Math.max(m, Number(r._u || r.createdAt || 0)), 0));
+      if (deadAt >= remMax) {
+        if (cur && deadAt >= curMax) map.delete(cm.id);
+        continue;
+      }
+    }
     if (!cur) {
       const replies = mergeReplies([], cm.replies);
-      const maxRU = replies.reduce((m, r) => Math.max(m, Number(r._u || r.createdAt || 0)), 0);
-      map.set(cm.id, clonePlain({ ...cm, replies, _u: Math.max(u, maxRU) }));
+      map.set(cm.id, clonePlain({ ...cm, replies, _u: u }));
     } else {
       const curU = Number(cur._u || cur.createdAt || 1);
+      // 保留根评论自身的 _u 时间戳，避免子回复的时间戳覆盖根评论的 resolved/text 等状态
       const base = u >= curU ? clonePlain(cm) : clonePlain(cur);
-      const replies = mergeReplies(cur.replies, cm.replies);
-      const maxRU = replies.reduce((m, r) => Math.max(m, Number(r._u || r.createdAt || 0)), 0);
-      base.replies = replies;
-      base._u = Math.max(curU, u, maxRU);
+      base.replies = mergeReplies(cur.replies, cm.replies);
+      base._u = Math.max(curU, u);
       map.set(cm.id, base);
     }
   }
