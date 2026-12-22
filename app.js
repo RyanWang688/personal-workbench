@@ -2010,6 +2010,7 @@ function renderWorks() {
   const head = `<header class="archive-head works-head">
       <div class="ah-text"><h2>作品</h2>
         <div class="meta">${listAll.length ? `${listAll.length} 个作品 · ${live} 个已上线${lastAt ? ` · 最近更新 ${agoLong(lastAt)}` : ''}` : '放你做过的网站、设计和项目：分类整理，更新日志自动从 GitHub 同步，点开就能预览。'}</div></div>
+      <button class="btn primary-soft" data-action="work-import-mine">${ICON_GH}<span>一键添加我的 10 个作品</span></button>
       <button class="btn" data-action="work-import">${ICON_GH}<span>从 GitHub 导入</span></button>
       ${listAll.some((w) => w.repo) ? `<button class="btn" data-action="work-sync-all" ${state.syncing.size ? 'disabled' : ''}>${ICON_SYNC}<span>${state.syncing.size ? '同步中…' : '同步全部'}</span></button>` : ''}
       <button class="btn primary" data-action="work-new"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>新建作品</span></button>
@@ -2313,6 +2314,36 @@ const pagesUrl = (r) => {
   const o = (r.owner?.login || '').toLowerCase();
   return r.name.toLowerCase() === `${o}.github.io` ? `https://${r.name.toLowerCase()}/` : `https://${o}.github.io/${r.name}/`;
 };
+const MY_TEN_REPOS = [
+  'RyanWang688/shiju-prompt-toolbox',
+  'RyanWang688/pte-coach',
+  'RyanWang688/kettlebell-counter',
+  'RyanWang688/dance-portfolio',
+  'RyanWang688/memory-chambers',
+  'RyanWang688/jacaranda-corner',
+  'RyanWang688/DayOne_VisualReport',
+  'RyanWang688/day-one-mobile',
+  'RyanWang688/private-vault',
+  'RyanWang688/personal-workbench',
+];
+async function importMyTenWorks() {
+  const have = new Set(works().map((w) => (w.repo || '').toLowerCase()));
+  const todo = MY_TEN_REPOS.filter((n) => !have.has(n.toLowerCase()));
+  if (!todo.length) return toast('这 10 个作品都已经在你的方寸里了 ✓');
+  const t = toast(`正在读取 ${todo.length} 个作品…`, { sticky: true });
+  const repos = [];
+  for (const n of todo) {
+    try { repos.push(await gh(`/repos/${n}`)); } catch (e) {
+      if (e?.code === 'RATE') { t.close(); return toast(e.message, { error: true }); }
+    }
+  }
+  t.close();
+  if (!repos.length) return toast('暂时未能读取仓库信息，请稍后重试', { error: true });
+  await createWorksFromRepos(repos, allWorkCats()[0] || '网站');
+  await db.flushAutoSnapshot().catch(() => {});
+  toast(`已添加 ${repos.length} 个作品并触发云端同步 ✓`);
+}
+
 async function importFromGitHub() {
   const user = await prompt({ title: '从 GitHub 导入作品', value: ls.get('ghUser', ''), placeholder: 'GitHub 用户名', ok: '查找公开仓库' });
   if (!user) return;
@@ -9097,6 +9128,7 @@ document.addEventListener('click', async (e) => {
     case 'folder-zip': return zipFolder(area(openFolder()));
     case 'folder-menu': return menuAnchor === btn ? closeMenu() : areaMenu(btn, area(btn.dataset.id || openFolder()));
     case 'work-new': return editWork(null);
+    case 'work-import-mine': return importMyTenWorks();
     case 'work-import': return importFromGitHub();
     case 'work-sync-all': return syncMany(works());
     case 'work-sync': return syncMany([area(openWork())]);
