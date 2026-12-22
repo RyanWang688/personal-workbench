@@ -76,9 +76,16 @@ export function clonePlain(obj) {
   return JSON.parse(JSON.stringify(obj, (k, v) => (k === '_t' ? undefined : v)));
 }
 
+const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 export function mergeTombstones(a = {}, b = {}) {
-  const out = { ...a };
+  const out = {};
+  for (const [id, ts] of Object.entries(a || {})) {
+    if (!id || DANGEROUS_KEYS.has(id)) continue;
+    const n = Number(ts) || 0;
+    if (n > 0) out[id] = n;
+  }
   for (const [id, ts] of Object.entries(b || {})) {
+    if (!id || DANGEROUS_KEYS.has(id)) continue;
     const n = Number(ts) || 0;
     if (n > (out[id] || 0)) out[id] = n;
   }
@@ -845,8 +852,8 @@ export class CollabSession {
   }
 
   _onPacket(pkt, via) {
-    if (this.closed || !pkt || pkt.roomId !== this.roomId) return;
-    if (pkt.senderId === this.self.id) return;
+    if (this.closed || !pkt || typeof pkt !== 'object' || pkt.roomId !== this.roomId) return;
+    if (typeof pkt.senderId !== 'string' || !pkt.senderId || pkt.senderId === this.self.id) return;
     if (pkt.msgId && this.seenMsgs.has(pkt.msgId)) return;
     this._rememberMsg(pkt.msgId);
 

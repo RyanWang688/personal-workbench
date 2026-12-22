@@ -262,3 +262,13 @@ test('enterprise: massive 5,000-shape + 2,000-link + 500-comment board merge sta
   assert.equal(merged.comments.length, 500);
   assert.ok(dt < 300, `5,000-shape merge too slow: ${dt.toFixed(1)}ms`);
 });
+
+test('security: mergeTombstones blocks prototype pollution keys from untrusted peer packets', () => {
+  const malicious = JSON.parse('{"__proto__":{"polluted":999},"constructor":999,"prototype":999,"valid-id":12345}');
+  const merged = collab.mergeTombstones({}, malicious);
+  assert.equal(({}).polluted, undefined);
+  assert.equal(Object.prototype.hasOwnProperty.call(merged, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(merged, 'constructor'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(merged, 'prototype'), false);
+  assert.equal(merged['valid-id'], 12345);
+});

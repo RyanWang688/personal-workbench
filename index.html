@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
   <title>方寸 · 工作台</title>
   <meta name="description" content="方寸 —— 方寸之间，万物归位。看板 + 无限画布 + 功能区的文件工作台：任意文件拖入拖出，智能关联，长按打包归档。">
   <meta name="theme-color" content="#f6f5f2" media="(prefers-color-scheme: light)">
@@ -14,7 +15,7 @@
     try { var t = JSON.parse(localStorage.getItem('wb:theme') || '"auto"'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
   </script>
   <link rel="stylesheet" href="style.css?v=93">
-  <link rel="modulepreload" href="app.js?v=129">
+  <link rel="modulepreload" href="app.js?v=130">
   <link rel="modulepreload" href="notes-core.js?v=4">
   <link rel="modulepreload" href="notes-ui.js?v=11">
   <link rel="modulepreload" href="rich-paste.js?v=1">
@@ -204,6 +205,6 @@
   <input type="file" id="dirInput" webkitdirectory directory multiple hidden>
   <input type="file" id="restoreInput" accept=".wbk" hidden>
   <noscript>此工作台需要启用 JavaScript。</noscript>
-  <script type="module" src="app.js?v=129"></script>
+  <script type="module" src="app.js?v=130"></script>
 </body>
 </html>

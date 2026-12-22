@@ -2055,10 +2055,10 @@ function sitePreviewHTML(w, url, { modal = false } = {}) {
       <div class="seg" role="group" aria-label="预览尺寸">${Object.entries(DEVICES).map(([k, d]) => `<button type="button" data-action="sp-device" data-d="${k}" aria-pressed="${dev === k}">${d.label}</button>`).join('')}</div>
       <button class="icon-btn" data-action="sp-reload" title="刷新预览" aria-label="刷新预览">${ICON_SYNC}</button>
       ${modal ? '' : `<button class="icon-btn" data-action="sp-full" title="放大预览（Esc 退出）" aria-label="放大预览">${ICON_FULL}</button>`}
-      <a class="icon-btn" href="${esc(url)}" target="_blank" rel="noopener" title="新窗口打开" aria-label="新窗口打开">${ICON_EXT}</a>
+      <a class="icon-btn" href="${esc(url)}" target="_blank" rel="noopener noreferrer" title="新窗口打开" aria-label="新窗口打开">${ICON_EXT}</a>
       ${modal ? `<button class="icon-btn" data-action="close-viewer" aria-label="关闭"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>` : ''}
     </div>
-    <div class="sp-stage"><div class="sp-frame"><iframe class="sp-iframe" src="${esc(url)}" title="${esc(w.title)} 网站预览" sandbox="${SANDBOX}" allow="fullscreen; clipboard-write" referrerpolicy="no-referrer-when-downgrade"></iframe></div>
+    <div class="sp-stage"><div class="sp-frame"><iframe class="sp-iframe" src="${esc(url)}" title="${esc(w.title)} 网站预览" sandbox="${SANDBOX}" allow="fullscreen; clipboard-write" referrerpolicy="no-referrer"></iframe></div>
       <div class="sp-loading"><div class="spinner"></div>正在加载 ${esc(hostOf(url))}…</div></div>
     <p class="sp-note">预览一直空白？有的网站禁止被嵌入，请点右上角「新窗口打开」。</p>
   </section>`;
