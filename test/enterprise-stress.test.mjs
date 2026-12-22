@@ -223,3 +223,42 @@ test('enterprise: high-volume tombstone merge (2,000 entries) completes under 50
   assert.equal(merged['id-101'], 1101);
   assert.ok(dt < 50, `tombstone merge took too long: ${dt.toFixed(1)}ms`);
 });
+
+test('enterprise: BlobAssembler prunes abandoned partial transfers to prevent RAM leaks', () => {
+  const asm = new collab.BlobAssembler();
+  asm.receive({ type: 'blob-chunk', transferId: 'stale-1', cardId: 'c1', kind: 'main', mime: 'image/png', size: 1000, total: 3, index: 0, data: 'AAAA' });
+  asm.receive({ type: 'blob-chunk', transferId: 'fresh-1', cardId: 'c2', kind: 'main', mime: 'image/png', size: 1000, total: 3, index: 0, data: 'BBBB' });
+  asm.transfers.get('stale-1').updatedAt = Date.now() - 120_000;
+  const evicted = asm.prune(60_000);
+  assert.equal(evicted, 1);
+  assert.equal(asm.transfers.has('stale-1'), false);
+  assert.equal(asm.transfers.has('fresh-1'), true);
+  asm.clear();
+  assert.equal(asm.transfers.size, 0);
+});
+
+test('enterprise: CollabSession seenMsgs remains bounded under 10-hour high-frequency stream', () => {
+  const s = new collab.CollabSession({ roomId: 'fc-stress', canvasId: 'cv1', enableWebRTC: false });
+  for (let i = 0; i < 5000; i++) s._rememberMsg(`m-${i}`);
+  assert.ok(s.seenMsgs.size <= 2000, `expected bounded seenMsgs, got ${s.seenMsgs.size}`);
+  s.stop();
+  assert.equal(s.seenMsgs.size, 0);
+});
+
+test('enterprise: massive 5,000-shape + 2,000-link + 500-comment board merge stays responsive', () => {
+  const now = Date.now();
+  const makeBoard = (prefix, offset) => ({
+    shapes: Array.from({ length: 2500 }, (_, i) => ({ id: `${prefix}-s${i}`, type: 'rect', x: i * 5, y: offset, _u: now + i })),
+    links: Array.from({ length: 1000 }, (_, i) => ({ id: `${prefix}-l${i}`, from: `${prefix}-s${i}`, to: `${prefix}-s${i + 1}`, _u: now + i })),
+    comments: Array.from({ length: 250 }, (_, i) => ({ id: `${prefix}-c${i}`, text: 'note', _u: now + i, replies: [] })),
+  });
+  const a = makeBoard('a', 0);
+  const b = makeBoard('b', 100);
+  const t0 = performance.now();
+  const merged = collab.mergeBoardState(a, b, {});
+  const dt = performance.now() - t0;
+  assert.equal(merged.shapes.length, 5000);
+  assert.equal(merged.links.length, 2000);
+  assert.equal(merged.comments.length, 500);
+  assert.ok(dt < 300, `5,000-shape merge too slow: ${dt.toFixed(1)}ms`);
+});

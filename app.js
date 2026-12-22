@@ -2685,23 +2685,11 @@ function renderRail(zs, nt) {
   }
   lastZoneCounts = counts;
 }
-function syncSidebarToggleChip() {
-  const chip = $('#sidebarToggleChip');
-  if (!chip) return;
-  const col = draftsCollapsed();
-  const tip = col ? '展开右侧功能区（Ctrl+\\）' : '收起右侧功能区，扩大工作空间（Ctrl+\\）';
-  chip.setAttribute('aria-pressed', String(!col));
-  chip.classList.toggle('active-panel', !col);
-  chip.title = tip;
-  chip.dataset.tip = tip;
-  chip.setAttribute('aria-label', tip);
-}
 function setDraftsCollapsed(v) {
   document.body.classList.toggle('drafts-collapsed', v);
   document.body.classList.remove('drafts-peek');
   ls.set('draftsCollapsed', v);
   $('#drafts').setAttribute('data-state', v ? 'collapsed' : 'open');
-  syncSidebarToggleChip();
   if (!v && draftsListDirty) { renderZones(); loadThumbs($('#draftsList')); queueThumbs(); }
   const btn = v ? $('#draftsRail .rail-expand') : $('#drafts .collapse-drafts');
   setTimeout(() => { if (state.view && isCanvas(state.view)) positionFmt(); if (!v) syncZoneInk(); }, 450);
@@ -2739,7 +2727,6 @@ function peekDrafts(on) {
   const w = Math.min(DW_MAX, Math.max(DW_MIN, +ls.get('draftsW', 320) || 320));
   setDw(w);
   if (ls.get('draftsCollapsed', false)) { document.body.classList.add('drafts-collapsed', 'drafts-instant'); requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.remove('drafts-instant'))); }
-  syncSidebarToggleChip();
   // 拖左边缘调宽度；拖到很窄松手 = 收起；从收起状态往左拖 = 展开
   const rz = $('#draftsResizer'), d = $('#drafts');
   let rs = null;
@@ -10224,12 +10211,11 @@ function renderCollabPopover() {
 }
 
 function toggleCollabPopover(force) {
-  const pop = $('#collabPopover'), btn = $('#collabBtn');
-  if (!pop || !btn) return;
+  const pop = $('#collabPopover');
+  if (!pop) return;
   const open = typeof force === 'boolean' ? force : pop.hidden;
   if (open) toggleCommentsPopover(false);
   pop.hidden = !open;
-  btn.setAttribute('aria-expanded', String(open));
   if (open) renderCollabPopover();
 }
 
@@ -10549,7 +10535,7 @@ $('#collabPopover').addEventListener('keydown', (e) => {
 
 document.addEventListener('pointerdown', (e) => {
   const pop = $('#collabPopover');
-  if (pop && !pop.hidden && !e.target.closest('#collabPopover, #collabBtn, .collab-av[data-action="collab-panel"]')) {
+  if (pop && !pop.hidden && !e.target.closest('#collabPopover, #canvasShareBtn, .collab-av[data-action="collab-panel"]')) {
     toggleCollabPopover(false);
   }
   const cmPop = $('#commentsPopover');

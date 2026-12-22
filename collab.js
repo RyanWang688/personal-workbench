@@ -312,8 +312,24 @@ export class BlobAssembler {
     this.transfers = new Map();
   }
 
+  prune(maxAgeMs = 60_000, now = Date.now()) {
+    let removed = 0;
+    for (const [k, t] of this.transfers) {
+      if (now - (t.updatedAt || 0) > maxAgeMs) {
+        this.transfers.delete(k);
+        removed++;
+      }
+    }
+    return removed;
+  }
+
+  clear() {
+    this.transfers.clear();
+  }
+
   receive(msg) {
     if (!msg || msg.type !== 'blob-chunk' || !msg.cardId) return null;
+    if (this.transfers.size > 0) this.prune();
     const key = msg.transferId || `${msg.cardId}:${msg.kind || 'main'}`;
     let t = this.transfers.get(key);
     if (!t || t.total !== msg.total) {
@@ -486,6 +502,9 @@ export class CollabSession {
     try { this.rtcPeer?.destroy?.(); } catch {}
     this.rtcPeer = null;
     this.peers.clear();
+    this.assembler?.clear?.();
+    this.seenMsgs?.clear?.();
+    this.pendingBlobReqs?.clear?.();
   }
 
   updateSelf({ name, color, colorLocked }) {

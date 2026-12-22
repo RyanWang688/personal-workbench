@@ -476,7 +476,6 @@ body.dragging-folder .cat-chip[data-catdrop] { border-style: dashed; }
 .canvas-max-btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
 .canvas-max-btn[aria-pressed="true"] .ico-max { display: none; }
 .canvas-max-btn[aria-pressed="true"] .ico-min { display: block; }
-.sidebar-toggle-chip.active-panel { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
 /* 最大化工作空间（沉浸模式）：隐藏顶栏与切换栏，保留右侧功能区（含临时文件区） */
 body.canvas-maximized .topbar,
 body.canvas-maximized .viewbar { display: none; }
@@ -3277,9 +3276,6 @@ body.quicknote-app .ne-b-h3 .ne-ce,
 
 /* ---------- 账号系统与团队协作 UI/UX（Notion / Linear 风格） ---------- */
 .acct-slot { display: inline-flex; align-items: center; gap: 7px; margin-left: 4px; padding-left: 10px; border-left: 1px solid var(--border); flex: none; }
-.invite-top-btn { height: 34px; padding: 0 12px; font-size: 13px; border-radius: 9px; }
-.invite-top-btn[hidden] { display: none; }
-.invite-top-btn svg { width: 15px; height: 15px; }
 .acct-btn {
   position: relative;
   display: inline-flex;
