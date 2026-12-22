@@ -12306,9 +12306,13 @@ async function ensureTeamInit() {
             await activateTeamWorkspace(teamState.activeWsId);
           }
         } else {
+          team.unsubscribeWorkspace?.();
           teamState.workspaces = [];
           teamState.activeWs = null;
+          teamState.activeWsId = '';
+          teamState.sharedCount = 0;
           teamState.activity = [];
+          ls.set('activeTeamWs', '');
         }
         updateTeamChip();
         teamState.repainter?.();

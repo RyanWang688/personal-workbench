@@ -75,8 +75,17 @@ function populateTargetSelect(recentNotes = [], selectedTarget = '') {
       titles.push(t);
     }
   }
-  targetSel.innerHTML = `<option value="">+ 新建笔记（默认）</option>`
-    + titles.map((t) => `<option value="${t.replace(/"/g, '&quot;')}">${t.replace(/</g, '&lt;')}</option>`).join('');
+  targetSel.innerHTML = '';
+  const defOpt = document.createElement('option');
+  defOpt.value = '';
+  defOpt.textContent = '+ 新建笔记（默认）';
+  targetSel.appendChild(defOpt);
+  for (const t of titles) {
+    const opt = document.createElement('option');
+    opt.value = t;
+    opt.textContent = t;
+    targetSel.appendChild(opt);
+  }
   if (selectedTarget && seen.has(selectedTarget.toLowerCase())) {
     targetSel.value = titles.find((t) => t.toLowerCase() === selectedTarget.toLowerCase()) || '';
   } else {

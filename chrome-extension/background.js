@@ -1,6 +1,18 @@
 const DEFAULT_WORKBENCH_URL = 'https://ryanwang688.github.io/personal-workbench/';
 let floatWindowId = null;
 
+function normalizeWorkbenchUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return DEFAULT_WORKBENCH_URL;
+  try {
+    const u = new URL(s);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return DEFAULT_WORKBENCH_URL;
+    return `${u.origin}${u.pathname}${u.search}`;
+  } catch {
+    return DEFAULT_WORKBENCH_URL;
+  }
+}
+
 function encodeQuickNotePayload({ title = '', body = '', tags = [], sourceUrl = '', sourceTitle = '', appendTo = '' } = {}) {
   const bytes = new TextEncoder().encode(JSON.stringify({ title, body, tags, sourceUrl, sourceTitle, appendTo }));
   let bin = '';
@@ -9,7 +21,7 @@ function encodeQuickNotePayload({ title = '', body = '', tags = [], sourceUrl = 
 }
 
 async function openOrReuseWorkbench(baseUrl, hash = '') {
-  const cleanBase = (baseUrl || DEFAULT_WORKBENCH_URL).replace(/#.*$/, '');
+  const cleanBase = normalizeWorkbenchUrl(baseUrl);
   const originPrefix = cleanBase.replace(/\?.*$/, '');
   const tabs = await chrome.tabs.query({});
   const existing = tabs.find((t) => t.url && t.url.startsWith(originPrefix));
@@ -25,7 +37,7 @@ async function openOrReuseWorkbench(baseUrl, hash = '') {
 }
 
 async function toggleFloatWindow(baseUrl) {
-  const cleanBase = (baseUrl || DEFAULT_WORKBENCH_URL).replace(/#.*$/, '').replace(/\?.*$/, '');
+  const cleanBase = normalizeWorkbenchUrl(baseUrl).replace(/\?.*$/, '');
   if (floatWindowId != null) {
     try {
       await chrome.windows.get(floatWindowId);
@@ -81,9 +93,11 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   await openOrReuseWorkbench(baseUrl || DEFAULT_WORKBENCH_URL, `#qn=${encoded}`);
 });
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (sender?.id && sender.id !== chrome.runtime.id) return;
   if (msg?.type === 'OPEN_WORKBENCH') {
-    openOrReuseWorkbench(msg.baseUrl, msg.hash || '').then(sendResponse);
+    const safeHash = typeof msg.hash === 'string' && msg.hash.startsWith('#') ? msg.hash : '';
+    openOrReuseWorkbench(msg.baseUrl, safeHash).then(sendResponse);
     return true;
   }
   if (msg?.type === 'TOGGLE_FLOAT_WINDOW') {
