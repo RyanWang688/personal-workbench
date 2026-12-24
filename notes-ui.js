@@ -1097,8 +1097,9 @@ export function createNotesController(host) {
       dragPan = { pid: e.pointerId, sx: e.clientX, sy: e.clientY, cx: cam.x, cy: cam.y, moved: false, hit };
       try { canvas.setPointerCapture(e.pointerId); } catch {}
     });
+    let hoverRaf = 0;
+    let lastHoverEvt = null;
     canvas.addEventListener('pointermove', (e) => {
-      const rect = canvas.getBoundingClientRect();
       if (dragPan && e.pointerId === dragPan.pid) {
         const dx = e.clientX - dragPan.sx, dy = e.clientY - dragPan.sy;
         if (Math.hypot(dx, dy) > 4) {
@@ -1109,7 +1110,14 @@ export function createNotesController(host) {
         }
         return;
       }
-      const w = screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
+      lastHoverEvt = e;
+      if (hoverRaf) return;
+      hoverRaf = requestAnimationFrame(() => {
+        hoverRaf = 0;
+        const ev = lastHoverEvt;
+        if (!ev) return;
+        const rect = canvas.getBoundingClientRect();
+        const w = screenToWorld(ev.clientX - rect.left, ev.clientY - rect.top);
       let hit = null, bestD2 = (16 / cam.z) ** 2;
       for (const nd of graph.nodes) {
         const p = coords.get(nd.id);
@@ -1118,6 +1126,7 @@ export function createNotesController(host) {
         if (d2 < bestD2) { bestD2 = d2; hit = nd.id; }
       }
       if (hit !== hovered) { hovered = hit; canvas.style.cursor = hit ? 'pointer' : 'grab'; scheduleDraw(); }
+      });
     });
     canvas.addEventListener('pointerup', (e) => {
       if (!dragPan || e.pointerId !== dragPan.pid) return;

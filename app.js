@@ -12,7 +12,7 @@ import * as share from './share.js?v=3';
 import * as sk from './stickers.js?v=1';
 import * as rp from './rich-paste.js?v=1';
 import { createWelcomeNoteDoc, parseQuickNoteHash } from './notes-core.js?v=4';
-import { createNotesController } from './notes-ui.js?v=13';
+import { createNotesController } from './notes-ui.js?v=14';
 
 const TRASH = 'trash';
 const BOARD = 'board';
@@ -1979,7 +1979,7 @@ function workBody(w, logsOverride = null) {
     <p class="work-desc">${w.desc ? highlight(w.desc) : `<span class="dim">${url ? esc(hostOf(url)) : '还没有简介'}</span>`}</p>
     <div class="work-last">${last ? `<time>${agoLong(last.at)}</time><span>${esc(last.text)}</span>` : '<span class="dim">还没有更新日志</span>'}</div>
     <div class="work-links">
-      ${url ? `<button class="wl" data-action="work-preview" data-id="${w.id}">预览</button><a class="wl" href="${esc(url)}" target="_blank" rel="noopener" title="${esc(url)}">访问${ICON_EXT}</a>` : ''}
+      ${url ? `<button class="wl" data-action="work-preview" data-id="${w.id}">预览</button><a class="wl" href="${esc(url)}" target="_blank" rel="noopener noreferrer" title="${esc(url)}">访问${ICON_EXT}</a>` : ''}
       ${safeRepo(w.repo) ? `<a class="wl icon" href="https://github.com/${esc(safeRepo(w.repo))}" target="_blank" rel="noopener noreferrer" title="GitHub：${esc(safeRepo(w.repo))}" aria-label="GitHub 仓库">${ICON_GH}</a>` : ''}
     </div>`;
 }
@@ -2131,7 +2131,7 @@ function renderWorkDetail(el, w) {
         <h2><span class="title-sw" aria-hidden="true"></span>${esc(w.title)}${wstat(w)}</h2>
         <div class="meta">${metaParts.join(' · ')}</div>
       </div>
-      ${url ? `<a class="btn" href="${esc(url)}" target="_blank" rel="noopener">${ICON_EXT}<span>打开网站</span></a>` : ''}
+      ${url ? `<a class="btn" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${ICON_EXT}<span>打开网站</span></a>` : ''}
       ${w.repo ? `<button class="btn" data-action="work-sync" ${syncing ? 'disabled' : ''} title="从 GitHub 同步提交记录">${ICON_SYNC}<span>${syncing ? '同步中…' : '同步'}</span></button>` : ''}
       <button class="btn" data-action="work-edit"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg><span>编辑</span></button>
       <button class="icon-btn" data-action="work-menu" aria-label="作品设置" aria-haspopup="menu">${DOTS}</button>
@@ -2148,7 +2148,7 @@ function renderWorkDetail(el, w) {
       <div class="tl-body">
         <div class="tl-text">${l.ver ? `<span class="tl-ver">${esc(l.ver)}</span>` : ''}${highlight(l.text)}</div>
         ${l.detail ? `<details class="tl-detail"><summary>详情</summary><div>${esc(l.detail)}</div></details>` : ''}
-        <div class="tl-meta"><time>${hm(l.at)}</time>${git ? ` · 代码提交${link ? ` <a href="${esc(link)}" target="_blank" rel="noopener">${esc((l.sha || '').slice(0, 7))}</a>` : ''}${l.author ? ` · ${esc(l.author)}` : ''}` : ' · 手动记录'}</div>
+        <div class="tl-meta"><time>${hm(l.at)}</time>${git ? ` · 代码提交${link ? ` <a href="${esc(link)}" target="_blank" rel="noopener noreferrer">${esc((l.sha || '').slice(0, 7))}</a>` : ''}${l.author ? ` · ${esc(l.author)}` : ''}` : ' · 手动记录'}</div>
       </div>
       <button class="more" data-action="log-menu" data-id="${l.id}" aria-label="这条日志的操作" aria-haspopup="menu">${DOTS}</button>
     </li>`;
@@ -2157,7 +2157,7 @@ function renderWorkDetail(el, w) {
   const seg = (k, label, n) => `<button type="button" data-action="log-filter" data-f="${k}" aria-pressed="${f === k}">${label}<b>${n}</b></button>`;
   const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60e3).toISOString().slice(0, 10);
   const info = [
-    url && `<div class="wi-row"><span>网站</span><a href="${esc(url)}" target="_blank" rel="noopener">${esc(url.replace(/^https?:\/\//, '').replace(/\/$/, ''))}</a></div>`,
+    url && `<div class="wi-row"><span>网站</span><a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(url.replace(/^https?:\/\//, '').replace(/\/$/, ''))}</a></div>`,
     w.repo && safeRepo(w.repo) && `<div class="wi-row"><span>仓库</span><a href="https://github.com/${esc(safeRepo(w.repo))}" target="_blank" rel="noopener noreferrer">${esc(safeRepo(w.repo))}</a></div>`,
     w.repoInfo?.stars != null && `<div class="wi-row"><span>星标</span><b>${w.repoInfo.stars}</b></div>`,
     w.category && `<div class="wi-row"><span>分类</span><b>${esc(w.category)}</b></div>`,
@@ -7760,7 +7760,7 @@ async function storagePanelHTML() {
         <details style="font-size:12px;color:var(--text-2);margin:4px 0 8px">
           <summary style="cursor:pointer;color:var(--accent)">查看 3 步免费获取 Client ID（免绑卡）</summary>
           <ol style="margin:6px 0 0 18px;line-height:1.65">
-            <li>打开 <a href="https://console.cloud.google.com/" target="_blank" rel="noopener">Google Cloud Console</a> 新建或选择项目，搜索并启用 <b>Google Drive API</b>。</li>
+            <li>打开 <a href="https://console.cloud.google.com/" target="_blank" rel="noopener noreferrer">Google Cloud Console</a> 新建或选择项目，搜索并启用 <b>Google Drive API</b>。</li>
             <li>进入「OAuth 同意屏幕」选外部（External），在测试用户里添加 <b>${esc(gd.DEFAULT_HINT_EMAIL)}</b>。</li>
             <li>进入「凭据 → 创建 OAuth 客户端 ID → Web 应用」，在「已获授权的 JavaScript 来源」填入 <b>https://ryanwang688.github.io</b>，复制生成的 Client ID 粘贴到上方。</li>
           </ol>
