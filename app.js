@@ -12,7 +12,7 @@ import * as share from './share.js?v=3';
 import * as sk from './stickers.js?v=1';
 import * as rp from './rich-paste.js?v=1';
 import { createWelcomeNoteDoc, parseQuickNoteHash } from './notes-core.js?v=4';
-import { createNotesController } from './notes-ui.js?v=12';
+import { createNotesController } from './notes-ui.js?v=13';
 
 const TRASH = 'trash';
 const BOARD = 'board';
@@ -1864,6 +1864,7 @@ const ICON_LOCK = `<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height
 const WSTATUS = { live: { t: '已上线', c: '#2f9e44' }, dev: { t: '开发中', c: '#1c7ed6' }, paused: { t: '暂停', c: '#868e96' }, done: { t: '完结', c: '#7950f2' } };
 const wstat = (w) => { const s = WSTATUS[w.status] || WSTATUS.dev; return `<span class="wstat" style="--pc:${s.c}">${s.t}</span>`; };
 const safeUrl = (u) => (/^https?:\/\/[^\s"'<>]+$/i.test(u || '') ? u : '');
+const safeRepo = (r) => (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(String(r || '').trim()) ? String(r).trim() : '');
 function normUrl(u) {
   u = (u || '').trim();
   if (!u) return '';
@@ -1979,7 +1980,7 @@ function workBody(w, logsOverride = null) {
     <div class="work-last">${last ? `<time>${agoLong(last.at)}</time><span>${esc(last.text)}</span>` : '<span class="dim">还没有更新日志</span>'}</div>
     <div class="work-links">
       ${url ? `<button class="wl" data-action="work-preview" data-id="${w.id}">预览</button><a class="wl" href="${esc(url)}" target="_blank" rel="noopener" title="${esc(url)}">访问${ICON_EXT}</a>` : ''}
-      ${w.repo ? `<a class="wl icon" href="https://github.com/${esc(w.repo)}" target="_blank" rel="noopener" title="GitHub：${esc(w.repo)}" aria-label="GitHub 仓库">${ICON_GH}</a>` : ''}
+      ${safeRepo(w.repo) ? `<a class="wl icon" href="https://github.com/${esc(safeRepo(w.repo))}" target="_blank" rel="noopener noreferrer" title="GitHub：${esc(safeRepo(w.repo))}" aria-label="GitHub 仓库">${ICON_GH}</a>` : ''}
     </div>`;
 }
 function workTile(w, colorOverride = null, logsOverride = null) {
@@ -2157,7 +2158,7 @@ function renderWorkDetail(el, w) {
   const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60e3).toISOString().slice(0, 10);
   const info = [
     url && `<div class="wi-row"><span>网站</span><a href="${esc(url)}" target="_blank" rel="noopener">${esc(url.replace(/^https?:\/\//, '').replace(/\/$/, ''))}</a></div>`,
-    w.repo && `<div class="wi-row"><span>仓库</span><a href="https://github.com/${esc(w.repo)}" target="_blank" rel="noopener">${esc(w.repo)}</a></div>`,
+    w.repo && safeRepo(w.repo) && `<div class="wi-row"><span>仓库</span><a href="https://github.com/${esc(safeRepo(w.repo))}" target="_blank" rel="noopener noreferrer">${esc(safeRepo(w.repo))}</a></div>`,
     w.repoInfo?.stars != null && `<div class="wi-row"><span>星标</span><b>${w.repoInfo.stars}</b></div>`,
     w.category && `<div class="wi-row"><span>分类</span><b>${esc(w.category)}</b></div>`,
   ].filter(Boolean).join('');
@@ -2810,10 +2811,20 @@ function peekDrafts(on) {
   // 数字跳动的动画放完就去掉，下次还能再跳
   document.addEventListener('animationend', (e) => { if (e.animationName === 'zoneBump') e.target.closest('.bump')?.classList.remove('bump'); });
 })();
+const noteUrlMeta = new Map();
 async function urlFor(id) {
-  if (state.urls.has(id)) return state.urls.get(id);
   const card = findCard(id);
-  if (card?.kind === 'note') return URL.createObjectURL(new Blob([card.text || ''], { type: 'text/plain;charset=utf-8' }));
+  if (card?.kind === 'note') {
+    const ver = `${card.updatedAt || 0}:${(card.text || '').length}`;
+    const prev = noteUrlMeta.get(id);
+    if (prev && prev.ver === ver) return prev.url;
+    if (prev?.url) try { URL.revokeObjectURL(prev.url); } catch {}
+    const url = URL.createObjectURL(new Blob([card.text || ''], { type: 'text/plain;charset=utf-8' }));
+    noteUrlMeta.set(id, { ver, url });
+    state.urls.set(id, url);
+    return url;
+  }
+  if (state.urls.has(id)) return state.urls.get(id);
   const blob = await db.getBlob(id);
   if (!blob) return null;
   const url = URL.createObjectURL(blob);
@@ -8177,8 +8188,16 @@ function ringFaces(card, list) {
   return { front, back };
 }
 
+const onRingWheel = (e) => {
+  if (!ring) return;
+  e.preventDefault(); e.stopPropagation();
+  if (Math.abs(e.deltaY) + Math.abs(e.deltaX) < 4 || Date.now() - (ring.wheelAt || 0) < 280) return;
+  ring.wheelAt = Date.now();
+  flipRing();
+};
 function openRing(card, x, y, { sticky = false } = {}) {
   closeRing();
+  window.addEventListener('wheel', onRingWheel, { passive: false, capture: true });
   const list = ringTargets(card);
   const faces = ringFaces(card, list);
   const el = document.createElement('div');
@@ -8283,6 +8302,7 @@ function closeRing(chosen) {
   if (!ring) return;
   const { el, ghost } = ring;
   ring = null;
+  window.removeEventListener('wheel', onRingWheel, { capture: true });
   document.body.classList.remove('ring-open');
   ghost?.remove();
   if (reduceMotion.matches) return el.remove();
@@ -8433,13 +8453,6 @@ document.addEventListener('pointercancel', () => { ringPending = null; restoreDr
 document.addEventListener('click', (e) => { if (ringFired) { e.stopPropagation(); e.preventDefault(); ringFired = false; } }, true);
 document.addEventListener('dragstart', (e) => { if (ringPending || ring) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
 document.addEventListener('contextmenu', (e) => { if (ringPending || ring) { e.preventDefault(); e.stopPropagation(); } }, true);
-window.addEventListener('wheel', (e) => {
-  if (!ring) return;
-  e.preventDefault(); e.stopPropagation();
-  if (Math.abs(e.deltaY) + Math.abs(e.deltaX) < 4 || Date.now() - (ring.wheelAt || 0) < 280) return;
-  ring.wheelAt = Date.now();
-  flipRing();
-}, { passive: false, capture: true });
 document.addEventListener('keydown', (e) => {
   if (!ring) return;
   const n = ringItems().length;

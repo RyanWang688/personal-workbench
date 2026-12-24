@@ -392,11 +392,17 @@ export function createNotesController(host) {
   }
 
   // ---------- Slash & WikiLink Popovers ----------
+  let activePopTeardown = null;
   function closePopovers() {
     slashState?.menuEl?.remove();
     slashState = null;
     linkPopState?.popEl?.remove();
     linkPopState = null;
+    if (activePopTeardown) {
+      const fn = activePopTeardown;
+      activePopTeardown = null;
+      fn();
+    }
   }
 
   function renderSlashItems(menuEl, filterText, selIdx) {
@@ -610,13 +616,13 @@ export function createNotesController(host) {
           <button type="button" class="ne-slash-item" data-act="dup">⎘ 复制此块</button>
           <button type="button" class="ne-slash-item danger" data-act="del">🗑 删除此块</button>`;
         document.body.appendChild(pop);
-        const onOut = (ev) => { if (!pop.contains(ev.target)) { pop.remove(); document.removeEventListener('pointerdown', onOut, true); } };
+        const onOut = (ev) => { if (!pop.contains(ev.target)) closePopovers(); };
         document.addEventListener('pointerdown', onOut, true);
+        activePopTeardown = () => { pop.remove(); document.removeEventListener('pointerdown', onOut, true); };
         pop.addEventListener('click', async (ev) => {
           const turnBtn = ev.target.closest('[data-turn]');
           const actBtn = ev.target.closest('[data-act]');
-          pop.remove();
-          document.removeEventListener('pointerdown', onOut, true);
+          closePopovers();
           if (turnBtn) {
             const nextT = turnBtn.dataset.turn;
             const b = doc.blocks[idx];
@@ -1342,14 +1348,14 @@ export function createNotesController(host) {
         pop.style.top = `${r.bottom + 6}px`;
         pop.innerHTML = nc.NOTE_ICONS.map((ic) => `<button type="button" class="ne-ip-btn" data-ic="${ic}">${ic}</button>`).join('');
         document.body.appendChild(pop);
-        const onOut = (ev) => { if (!pop.contains(ev.target)) { pop.remove(); document.removeEventListener('pointerdown', onOut, true); } };
+        const onOut = (ev) => { if (!pop.contains(ev.target)) closePopovers(); };
         document.addEventListener('pointerdown', onOut, true);
+        activePopTeardown = () => { pop.remove(); document.removeEventListener('pointerdown', onOut, true); };
         pop.addEventListener('click', async (ev) => {
           const btn = ev.target.closest('[data-ic]');
           if (!btn) return;
           doc.icon = btn.dataset.ic;
-          pop.remove();
-          document.removeEventListener('pointerdown', onOut, true);
+          closePopovers();
           await persistDoc(doc, { immediate: true });
           refreshMainIfOpen();
           if (floatState.open && floatState.docId === doc.id) renderFloat();
