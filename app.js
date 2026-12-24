@@ -7474,8 +7474,8 @@ const gdSession = {
   clientId: ls.get('gdClientId', ''),
   hintEmail: ls.get('gdEmail', gd.DEFAULT_HINT_EMAIL) || gd.DEFAULT_HINT_EMAIL,
   email: ls.get('gdEmail', ''),
-  folders: null,
-  stateFileId: null,
+  folders: ls.get('gdFolders', null),
+  stateFileId: ls.get('gdStateFileId', null) || null,
   quota: null,
 };
 db.setCloudAdapter({
@@ -7687,12 +7687,16 @@ async function autoResumeGoogleDrive() {
       await connectGoogleDrive({ interactive: false, pullIfNewer: true, silent: true }).catch(() => {});
     }
     if (!gdKeepAliveTimer) {
-      gdKeepAliveTimer = setInterval(async () => {
-        if ((await db.storageMode()) !== 'gdrive') return;
-        if (gd.getTokenRemainingMs() < 10 * 60e3 && navigator.onLine) {
+      const checkRefresh = async () => {
+        if ((await db.storageMode()) !== 'gdrive' || !navigator.onLine) return;
+        if (gd.getTokenRemainingMs() < 10 * 60e3) {
           connectGoogleDrive({ interactive: false, pullIfNewer: false, silent: true }).catch(() => {});
         }
-      }, 5 * 60e3);
+      };
+      gdKeepAliveTimer = setInterval(checkRefresh, 5 * 60e3);
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') checkRefresh();
+      });
     }
   } catch {}
 }
