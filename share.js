@@ -81,11 +81,14 @@ export class ShareHost {
       if (!conn.open || this.closed) return;
       const buf = await data.slice(off, Math.min(size, off + CHUNK)).arrayBuffer();
       await drain(conn);
+      if (!conn.open || this.closed) return;
       conn.send({ t: 'c', i, req, d: buf });
-      this.sentBytes += buf.byteLength; this.sending.done = off + buf.byteLength;
+      this.sentBytes += buf.byteLength;
+      if (this.sending) this.sending.done = off + buf.byteLength;
       const now = performance.now();
       if (now - lastEmit > 250) { lastEmit = now; this.emit(); }
     }
+    if (!conn.open || this.closed) return;
     conn.send({ t: 'end', i, req });
     this.sentFiles += 1; this.sending = null; this.emit();
   }
@@ -106,17 +109,19 @@ export class ShareGuest {
   }
   async connect() {
     const Peer = await loadPeerJS();
+    if (this.closed) return;
     if (!Peer) return this.onStatus({ state: 'error', msg: '加载连接组件失败，请检查网络后刷新' });
     this.onStatus({ state: 'connecting' });
     const peer = new Peer(PEER_OPTS);
     this.peer = peer;
-    const giveUp = setTimeout(() => { if (!this.conn?.open) this.onStatus({ state: 'offline' }); }, 15000);
+    const giveUp = setTimeout(() => { if (!this.closed && !this.conn?.open) this.onStatus({ state: 'offline' }); }, 15000);
     peer.on('error', (err) => {
       if (this.closed) return;
       clearTimeout(giveUp);
       this.onStatus(err?.type === 'peer-unavailable' ? { state: 'offline' } : { state: 'error', msg: `连接出错：${err?.type || err?.message || err}` });
     });
     peer.on('open', () => {
+      if (this.closed) return;
       const conn = peer.connect(PREFIX + this.id, { reliable: true });
       this.conn = conn;
       conn.on('open', () => { clearTimeout(giveUp); this.onStatus({ state: 'connected' }); conn.send({ t: 'hello' }); });

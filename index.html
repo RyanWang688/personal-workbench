@@ -14,12 +14,12 @@
     // 尽早应用主题，避免刷新时闪一下
     try { var t = JSON.parse(localStorage.getItem('wb:theme') || '"auto"'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
   </script>
-  <link rel="stylesheet" href="style.css?v=94">
-  <link rel="modulepreload" href="app.js?v=131">
+  <link rel="stylesheet" href="style.css?v=96">
+  <link rel="modulepreload" href="app.js?v=133">
   <link rel="modulepreload" href="notes-core.js?v=4">
-  <link rel="modulepreload" href="notes-ui.js?v=11">
+  <link rel="modulepreload" href="notes-ui.js?v=12">
   <link rel="modulepreload" href="rich-paste.js?v=1">
-  <link rel="modulepreload" href="db.js?v=11">
+  <link rel="modulepreload" href="db.js?v=12">
   <link rel="modulepreload" href="gdrive.js?v=2">
   <link rel="modulepreload" href="team.js?v=3">
 </head>
@@ -54,7 +54,7 @@
       <button class="btn" data-action="backup" title="导出完整备份（含所有文件）">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4-4m4 4 4-4"/><path d="M5 19h14"/></svg><span>备份</span>
       </button>
-      <button class="btn ghost" data-action="restore" title="从备份恢复">
+      <button class="btn" data-action="restore" title="从备份恢复">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V8m0 0-4 4m4-4 4 4"/><path d="M5 5h14"/></svg><span>恢复</span>
       </button>
       <button class="btn ghost theme-btn" data-action="toggle-theme" id="themeBtn" title="切换白天 / 黑夜（右键：跟随系统）" aria-label="切换白天 / 黑夜模式">
@@ -205,6 +205,6 @@
   <input type="file" id="dirInput" webkitdirectory directory multiple hidden>
   <input type="file" id="restoreInput" accept=".wbk" hidden>
   <noscript>此工作台需要启用 JavaScript。</noscript>
-  <script type="module" src="app.js?v=131"></script>
+  <script type="module" src="app.js?v=133"></script>
 </body>
 </html>

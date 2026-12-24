@@ -22,9 +22,15 @@ function encodeQuickNotePayload({ title = '', body = '', tags = [], sourceUrl = 
 
 async function openOrReuseWorkbench(baseUrl, hash = '') {
   const cleanBase = normalizeWorkbenchUrl(baseUrl);
-  const originPrefix = cleanBase.replace(/\?.*$/, '');
+  const target = new URL(cleanBase);
   const tabs = await chrome.tabs.query({});
-  const existing = tabs.find((t) => t.url && t.url.startsWith(originPrefix));
+  const existing = tabs.find((t) => {
+    if (!t.url) return false;
+    try {
+      const u = new URL(t.url);
+      return u.origin === target.origin && u.pathname.startsWith(target.pathname);
+    } catch { return false; }
+  });
   if (existing?.id != null) {
     const baseNoHash = existing.url.split('#')[0];
     if (hash) await chrome.tabs.update(existing.id, { active: true, url: `${baseNoHash}${hash}` });

@@ -4,6 +4,7 @@ import * as collab from '../collab.js';
 import * as team from '../team.js';
 import * as notesCore from '../notes-core.js';
 import * as richPaste from '../rich-paste.js';
+import * as uploadTree from '../upload-tree.js';
 
 function collabRoomForCanvasWs(wsId) {
   const clean = String(wsId || '').toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 24);
@@ -271,4 +272,24 @@ test('security: mergeTombstones blocks prototype pollution keys from untrusted p
   assert.equal(Object.prototype.hasOwnProperty.call(merged, 'constructor'), false);
   assert.equal(Object.prototype.hasOwnProperty.call(merged, 'prototype'), false);
   assert.equal(merged['valid-id'], 12345);
+});
+
+test('security: uploadTree.normalizeRelPath blocks Zip Slip and drive letters', () => {
+  assert.equal(uploadTree.normalizeRelPath('../../etc/passwd'), 'etc/passwd');
+  assert.equal(uploadTree.normalizeRelPath('C:\\Windows\\System32\\..\\foo.txt'), 'Windows/System32/foo.txt');
+  assert.equal(uploadTree.normalizeRelPath('./a/./b/../c.pdf'), 'a/b/c.pdf');
+});
+
+test('security: BlobAssembler rejects OOM total and non-integer chunk indexes', () => {
+  const asm = new collab.BlobAssembler();
+  assert.equal(asm.receive({ type: 'blob-chunk', cardId: 'c1', total: 1e9, index: 0, data: 'AA' }), null);
+  assert.equal(asm.receive({ type: 'blob-chunk', cardId: 'c1', total: 2, index: 1.5, data: 'AA' }), null);
+  assert.equal(asm.transfers.size, 0);
+});
+
+test('security: mergeComments ignores Object.prototype keys in tombstones lookup', () => {
+  const cm = { id: 'toString', text: 'legit', createdAt: 1000, _u: 1000, replies: [{ id: 'constructor', text: 'reply', createdAt: 1001, _u: 1001 }] };
+  const merged = collab.mergeComments([cm], [cm], {});
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].replies.length, 1);
 });

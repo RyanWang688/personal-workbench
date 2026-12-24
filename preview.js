@@ -353,12 +353,18 @@ const htmlDoc = (title, body) => `<!doctype html><html lang="zh-CN"><head><meta 
 
 /** 多张图片按顺序合并成一个 PDF（每张图一页，页面尺寸跟随图片） */
 export async function mergeImagesPdf(items, name, onProgress = () => {}) {
+  if (!Array.isArray(items) || !items.length) throw new Error('没有可合并的图片');
   const { jsPDF } = await lib('jspdf');
   let pdf = null;
   for (let i = 0; i < items.length; i++) {
     onProgress(`正在合并第 ${i + 1}/${items.length} 张…`);
     const im = await decodeImage(items[i].blob);
-    const c = scaled(im, im.width, im.height, 3000, 3000, '#fff');
+    let c;
+    try {
+      c = scaled(im, im.width, im.height, 3000, 3000, '#fff');
+    } finally {
+      im?.close?.();
+    }
     const o = c.width > c.height ? 'l' : 'p';
     if (!pdf) pdf = new jsPDF({ orientation: o, unit: 'px', format: [c.width, c.height], hotfixes: ['px_scaling'] });
     else pdf.addPage([c.width, c.height], o);
@@ -458,21 +464,27 @@ export async function convert(card, blob, id, onProgress = () => {}, { assignmen
     case 'img-png': case 'img-jpg': case 'img-webp': {
       const im = await decodeImage(blob);
       const jpg = id === 'img-jpg';
-      const c = scaled(im, im.width, im.height, 8000, 8000, jpg ? '#fff' : null);
+      let c;
+      try { c = scaled(im, im.width, im.height, 8000, 8000, jpg ? '#fff' : null); } finally { im?.close?.(); }
       const [type, ext] = jpg ? ['image/jpeg', 'jpg'] : id === 'img-png' ? ['image/png', 'png'] : ['image/webp', 'webp'];
-      return [file(await toBlob(c, type, 0.92), `${base}.${ext}`, type)];
+      const out = await toBlob(c, type, 0.92);
+      if (!out) throw new Error('图片导出失败，请换一张或缩小尺寸后重试');
+      return [file(out, `${base}.${ext}`, type)];
     }
     case 'img-small': {
       // 长边不超过 2048px，JPG 80% 质量；结果没变小就保留原图大小提示
       const im = await decodeImage(blob);
-      const c = scaled(im, im.width, im.height, 2048, 2048, '#fff');
+      let c;
+      try { c = scaled(im, im.width, im.height, 2048, 2048, '#fff'); } finally { im?.close?.(); }
       const out = await toBlob(c, 'image/jpeg', 0.8);
+      if (!out) throw new Error('图片压缩失败，请重试');
       if (out.size >= blob.size && /^jpe?g$/.test(extOf(card.name))) throw new Error('这张图已经足够小了');
       return [file(out, `${base}-压缩.jpg`, 'image/jpeg')];
     }
     case 'img-pdf': {
       const im = await decodeImage(blob);
-      const c = scaled(im, im.width, im.height, 4000, 4000, '#fff');
+      let c;
+      try { c = scaled(im, im.width, im.height, 4000, 4000, '#fff'); } finally { im?.close?.(); }
       const { jsPDF } = await lib('jspdf');
       const pdf = new jsPDF({ orientation: c.width > c.height ? 'l' : 'p', unit: 'px', format: [c.width, c.height], hotfixes: ['px_scaling'] });
       pdf.addImage(c.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, c.width, c.height);

@@ -108,8 +108,14 @@ export async function buildStoreZip(entries = [], { concurrency = 4, onProgress 
           onProgress?.({ done, total, bytesDone, bytesTotal: Math.max(bytesDone, bytesTotal) });
         },
       });
+      const safeZipName = String(entry.name || `file-${i + 1}`)
+        .replace(/\\/g, '/')
+        .replace(/^[a-zA-Z]:/, '')
+        .split('/')
+        .filter((seg) => seg && seg !== '.' && seg !== '..')
+        .join('/') || `file-${i + 1}`;
       results[i] = {
-        nameBytes: encoder.encode(String(entry.name || `file-${i + 1}`)),
+        nameBytes: encoder.encode(safeZipName),
         crc: hashed.crc >>> 0,
         size: hashed.size >>> 0,
         blob: hashed.blob,
@@ -126,8 +132,10 @@ export async function buildStoreZip(entries = [], { concurrency = 4, onProgress 
   let offset = 0;
   let cdSize = 0;
 
+  if (results.length > 0xffff) throw new Error('文件数量超过标准 ZIP 上限（65,535），请分批打包');
   for (const r of results) {
     const nl = r.nameBytes.byteLength;
+    if (offset + 30 + nl + r.size > 0xffffffff) throw new Error('压缩包总大小超过标准 ZIP 上限（4 GB），请分批打包');
     const lh = new Uint8Array(30 + nl);
     const lv = new DataView(lh.buffer);
     lv.setUint32(0, 0x04034b50, true);

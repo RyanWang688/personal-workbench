@@ -1,18 +1,18 @@
-import * as db from './db.js?v=11';
+import * as db from './db.js?v=12';
 import * as gd from './gdrive.js?v=2';
-import * as team from './team.js?v=2';
-import * as pv from './preview.js?v=7';
-import * as collab from './collab.js?v=8';
+import * as team from './team.js?v=3';
+import * as pv from './preview.js?v=8';
+import * as collab from './collab.js?v=9';
 import * as rn from './rename.js?v=1';
 import * as cpv from './canvas-preview.js?v=1';
-import * as zip from './zip.js?v=1';
+import * as zip from './zip.js?v=2';
 import * as assoc from './assoc.js?v=1';
-import * as upTree from './upload-tree.js?v=1';
-import * as share from './share.js?v=2';
+import * as upTree from './upload-tree.js?v=2';
+import * as share from './share.js?v=3';
 import * as sk from './stickers.js?v=1';
 import * as rp from './rich-paste.js?v=1';
 import { createWelcomeNoteDoc, parseQuickNoteHash } from './notes-core.js?v=4';
-import { createNotesController } from './notes-ui.js?v=11';
+import { createNotesController } from './notes-ui.js?v=12';
 
 const TRASH = 'trash';
 const BOARD = 'board';
@@ -289,10 +289,17 @@ async function sweepExpired() {
 
 // ---------- 卡片 HTML ----------
 const highlight = (s) => {
-  const t = esc(s);
-  if (!state.query) return t;
-  const q = esc(state.query).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return t.replace(new RegExp(q, 'gi'), (m) => `<mark>${m}</mark>`);
+  const raw = String(s ?? '');
+  if (!state.query) return esc(raw);
+  const q = state.query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(q, 'gi');
+  let out = '', last = 0, m;
+  while ((m = re.exec(raw)) !== null) {
+    if (!m[0]) break;
+    out += esc(raw.slice(last, m.index)) + `<mark>${esc(m[0])}</mark>`;
+    last = m.index + m[0].length;
+  }
+  return out + esc(raw.slice(last));
 };
 const MORE = `<button class="more" data-action="card-menu" aria-label="更多操作" aria-haspopup="menu"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button>`;
 const RENAME_BTN = `<button type="button" class="quick-rename-btn" data-action="quick-rename" title="快速重命名（F2 · Tab 连续改下一个）" aria-label="快速重命名"><svg viewBox="0 0 24 24"><path d="M4 20h4L18.5 9.5a2.1 2.1 0 0 0-3-3L5 17v3z"/><path d="m13.5 6.5 3 3"/></svg></button>`;
@@ -1012,9 +1019,12 @@ const rootFolders = () => { ensureIndexes(); return childrenByParent.get('') || 
 function descendantIds(id) {
   ensureIndexes();
   const out = [];
+  const visited = new Set([id]);
   const stack = [...(childrenByParent.get(id) || [])];
   while (stack.length) {
     const cur = stack.pop();
+    if (!cur?.id || visited.has(cur.id)) continue;
+    visited.add(cur.id);
     out.push(cur.id);
     const kids = childrenByParent.get(cur.id);
     if (kids) for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
@@ -3769,8 +3779,14 @@ function widgetInnerHTML(s) {
     const d = s.data || { headers: ['列 1', '列 2'], rows: [['', '']], aligns: ['left', 'left'] };
     const headers = d.headers || [];
     const aligns = d.aligns || [];
-    const ths = headers.map((h, ci) => `<th data-cell="h:${ci}" style="text-align:${aligns[ci] || 'left'}">${esc(h)}</th>`).join('');
-    const trs = (d.rows || []).map((row, ri) => `<tr>${headers.map((_, ci) => `<td data-cell="${ri}:${ci}" style="text-align:${aligns[ci] || 'left'}">${esc(row?.[ci] ?? '')}</td>`).join('')}</tr>`).join('');
+    const ths = headers.map((h, ci) => {
+      const al = aligns[ci] === 'center' || aligns[ci] === 'right' ? aligns[ci] : 'left';
+      return `<th data-cell="h:${ci}" style="text-align:${al}">${esc(h)}</th>`;
+    }).join('');
+    const trs = (d.rows || []).map((row, ri) => `<tr>${headers.map((_, ci) => {
+      const al = aligns[ci] === 'center' || aligns[ci] === 'right' ? aligns[ci] : 'left';
+      return `<td data-cell="${ri}:${ci}" style="text-align:${al}">${esc(row?.[ci] ?? '')}</td>`;
+    }).join('')}</tr>`).join('');
     return `<div class="wg-card wg-table"><table><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></div>`;
   }
   if (s.t === 'todo') {
@@ -3811,6 +3827,8 @@ function shapeHTML(s) {
   const sel = isPicked(s.id), single = sel && selIds().length === 1;
   // 画框始终压在最底层：比箭头层（z-index 0）、所有形状和卡片都低，框之间仍保持各自先后
   const zi = isFrame(s) ? -100000 + Math.max(-50000, Math.min(50000, Number.isFinite(s.z) ? s.z : 0)) : (Number.isFinite(s.z) ? s.z : 1);
+  const sidEsc = esc(s.id);
+  const safeT = SH_DEF[s.t] ? s.t : 'rect';
   if (isWidget(s)) {
     const w = Math.round(s.w || SH_DEF[s.t]?.w || 360), h = Math.round(s.h || SH_DEF[s.t]?.h || 140);
     const style = `left:${Math.round(s.x)}px;top:${Math.round(s.y)}px;width:${w}px;height:${h}px;z-index:${zi};`;
@@ -3818,7 +3836,7 @@ function shapeHTML(s) {
       ? ['n', 'e', 's', 'w'].map((k) => `<i class="sh-edge se-${k}" data-handle="${k}"></i>`).join('')
         + ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].map((k) => `<i class="sh-h h-${k}" data-handle="${k}"></i>`).join('')
       : '';
-    return `<div class="shape st-${s.t} st-widget${sel ? ' picked' : ''}${s.lk ? ' locked' : ''}" data-sid="${s.id}" style="${style}">${widgetInnerHTML(s)}${handles}${s.lk ? `<i class="lock-badge" title="已锁定">${LOCK_SVG}</i>` : ''}</div>`;
+    return `<div class="shape st-${safeT} st-widget${sel ? ' picked' : ''}${s.lk ? ' locked' : ''}" data-sid="${sidEsc}" style="${style}">${widgetInnerHTML(s)}${handles}${s.lk ? `<i class="lock-badge" title="已锁定">${LOCK_SVG}</i>` : ''}</div>`;
   }
   if (isSticker(s)) {
     const p = sk.stickerById(s.sk);
@@ -3827,18 +3845,19 @@ function shapeHTML(s) {
     const handles = single && !s.lk
       ? ['nw', 'ne', 'se', 'sw'].map((k) => `<i class="sh-h h-${k}" data-handle="${k}"></i>`).join('')
       : '';
-    return `<div class="shape st-sticker${sel ? ' picked' : ''}${s.lk ? ' locked' : ''}" data-sid="${s.id}" style="${style}">${stickerInnerHTML(s)}${handles}${s.lk ? `<i class="lock-badge" title="已锁定">${LOCK_SVG}</i>` : ''}</div>`;
+    return `<div class="shape st-sticker${sel ? ' picked' : ''}${s.lk ? ' locked' : ''}" data-sid="${sidEsc}" style="${style}">${stickerInnerHTML(s)}${handles}${s.lk ? `<i class="lock-badge" title="已锁定">${LOCK_SVG}</i>` : ''}</div>`;
   }
   const col = shColor(s);
+  const safeAl = s.al === 'left' || s.al === 'right' ? s.al : 'center';
   const style = `left:${Math.round(s.x)}px;top:${Math.round(s.y)}px;width:${Math.round(s.w)}px;height:${Math.round(s.h)}px;z-index:${zi};`
-    + `--fs:${s.fs || 16}px;--sb:${col ? col.bg : 'transparent'};--sd:${col ? col.bd : 'var(--text-3)'};--tc:${col ? '#1f2023' : 'var(--text)'};text-align:${s.al || 'center'}`;
-  const bg = s.t === 'diamond'
+    + `--fs:${Number(s.fs) || 16}px;--sb:${col ? col.bg : 'transparent'};--sd:${col ? col.bd : 'var(--text-3)'};--tc:${col ? '#1f2023' : 'var(--text)'};text-align:${safeAl}`;
+  const bg = safeT === 'diamond'
     ? '<svg class="sh-bg" viewBox="0 0 100 100" preserveAspectRatio="none"><polygon points="50,1.5 98.5,50 50,98.5 1.5,50" vector-effect="non-scaling-stroke"/></svg>'
     : '<div class="sh-bg"></div>';
   // 整条边都能拖（看不见的感应条），四个角另有放大的感应区；看得见的小方块只是提示
   const handles = single && !s.lk ? ['n', 'e', 's', 'w'].map((k) => `<i class="sh-edge se-${k}" data-handle="${k}"></i>`).join('')
     + ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].map((k) => `<i class="sh-h h-${k}" data-handle="${k}"></i>`).join('') : '';
-  return `<div class="shape st-${s.t}${col ? '' : ' nofill'}${sel ? ' picked' : ''}${s.b ? ' bold' : ''}${s.frame ? ' frame' : ''}${s.va === 'top' ? ' va-top' : ''}${s.lk ? ' locked' : ''}" data-sid="${s.id}" style="${style}">${bg}<div class="sh-tx" data-ph="${s.t === 'text' ? '输入文字' : isFrame(s) ? '画框' : '双击输入'}">${esc(s.text || '')}</div>${handles}${s.lk ? `<i class="lock-badge" title="已锁定">${LOCK_SVG}</i>` : ''}</div>`;
+  return `<div class="shape st-${safeT}${col ? '' : ' nofill'}${sel ? ' picked' : ''}${s.b ? ' bold' : ''}${s.frame ? ' frame' : ''}${s.va === 'top' ? ' va-top' : ''}${s.lk ? ' locked' : ''}" data-sid="${sidEsc}" style="${style}">${bg}<div class="sh-tx" data-ph="${safeT === 'text' ? '输入文字' : isFrame(s) ? '画框' : '双击输入'}">${esc(s.text || '')}</div>${handles}${s.lk ? `<i class="lock-badge" title="已锁定">${LOCK_SVG}</i>` : ''}</div>`;
 }
 // 重绘后的装饰：便签字号自适应、多选外框
 function decorateBoard() {
@@ -3929,7 +3948,7 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', recontra
 const linkColorFor = (color) => {
   if (!color) return 'var(--text-2)';
   const c = parseRGB(color), bg = contrastCanvasBg || canvasBgRGB();
-  return c ? rgbStr(ensureContrast(c, bg, 3)) : color;
+  return c ? rgbStr(ensureContrast(c, bg, 3)) : 'var(--text-2)';
 };
 function cardBox(c) {
   const el = $(`#world .card[data-id="${CSS.escape(c.id)}"]`);
@@ -3963,6 +3982,7 @@ async function undoBoard(redo = false) {
   to.push(snapBoard());
   const { s, l, c } = JSON.parse(from.pop());
   const b = boardOf();
+  if (!b) return;
   b.shapes = s; b.links = l;
   if (Array.isArray(c)) b.comments = c;
   state.bsel = null;
@@ -4026,7 +4046,7 @@ function linkSVG(l, g, { temp = false } = {}) {
     + (l.end === 'both' ? `<path class="ah" d="${arrowHead(g.p1, g.c1 === g.p1 ? g.p2 : g.c1, ah)}"/>` : '');
   const label = l.label ? `<text class="lbl" x="${g.mid.x}" y="${g.mid.y}">${esc(l.label)}</text>` : '';
   const ends = sel ? `<circle class="lend" data-lend="from" cx="${g.p1.x}" cy="${g.p1.y}"/><circle class="lend" data-lend="to" cx="${g.p2.x}" cy="${g.p2.y}"/>` : '';
-  return `<g class="link${sel ? ' picked' : ''}${temp ? ' temp' : ''}" ${temp ? '' : `data-lid="${l.id}"`} style="--lc:${color}">
+  return `<g class="link${sel ? ' picked' : ''}${temp ? ' temp' : ''}" ${temp ? '' : `data-lid="${esc(l.id)}"`} style="--lc:${color}">
     ${temp ? '' : `<path class="hit" d="${g.d}"/>`}<path class="ln${l.dash ? ' dash' : ''}" d="${g.d}"/>${heads}${label}${ends}</g>`;
 }
 function drawLinks() {
@@ -4123,8 +4143,9 @@ document.addEventListener('pointermove', (e) => {
   if (!skDrag) return;
   if (!skDrag.moved && Math.hypot(e.clientX - skDrag.sx, e.clientY - skDrag.sy) < 7) return;
   if (!skDrag.moved) {
-    skDrag.moved = true;
     const p = sk.stickerById(skDrag.id);
+    if (!p) { skDrag = null; return; }
+    skDrag.moved = true;
     const g = document.createElement('div');
     g.className = 'sticker-drag-ghost';
     g.style.setProperty('--sk-w', `${p.w}px`);
@@ -4138,6 +4159,12 @@ document.addEventListener('pointermove', (e) => {
   skDrag.ghost.style.left = `${e.clientX}px`;
   skDrag.ghost.style.top = `${e.clientY}px`;
 });
+const cancelSkDrag = () => {
+  if (!skDrag) return;
+  skDrag.ghost?.remove();
+  skDrag = null;
+};
+document.addEventListener('pointercancel', cancelSkDrag);
 document.addEventListener('pointerup', (e) => {
   if (!skDrag) return;
   const d = skDrag; skDrag = null;
@@ -6700,6 +6727,16 @@ async function deleteArea(a) {
   if (cards.length) await db.putMany('cards', cards);
   await db.del('columns', a.id);
   state.areas = state.areas.filter((x) => x !== a);
+  invalidateIndexes();
+  if (kind === 'canvas') {
+    hist.delete(a.id);
+    if (collabSession?.canvasId === a.id) {
+      stopCollabTabLease();
+      collabSession.stop();
+      collabSession = null;
+      followPeerId = null;
+    }
+  }
   if (state.view === a.id) setView(kind === 'canvas' ? CANVASES : BOARD);
   if (state.folder === a.id) { state.folder = a.parentId && area(a.parentId) ? a.parentId : null; ls.set('folder', state.folder); }
   if (state.work === a.id) { state.work = null; ls.set('work', null); }
@@ -7782,6 +7819,13 @@ async function storageInfo() {
       gd.clearToken();
       gdSession.folders = null;
       gdSession.stateFileId = null;
+      gdSession.email = '';
+      gdSession.hintEmail = gd.DEFAULT_HINT_EMAIL;
+      gdSession.quota = null;
+      ls.set('gdFolders', null);
+      ls.set('gdStateFileId', '');
+      ls.set('gdEmail', '');
+      await db.setMeta('gdEmail', '');
       await db.setMeta('storageMode', (await db.getDir()) ? 'folder' : 'idb');
       refreshStatus();
       toast('已断开 Google Drive 云端模式');
@@ -8801,21 +8845,35 @@ async function prepDragFile(id) {
   if (dragFiles.size > 60) dragFiles.delete(dragFiles.keys().next().value);
   return file;
 }
+let lastHoveredCardId = '';
 document.addEventListener('pointerover', (e) => {
   const card = e.target.closest?.('.card');
-  if (!card) return;
-  const c = findCard(card.dataset.id);
+  if (!card) { lastHoveredCardId = ''; return; }
+  const id = card.dataset.id;
+  if (!id || id === lastHoveredCardId) return;
+  lastHoveredCardId = id;
+  const c = findCard(id);
   if (!c) return;
-  if (c.kind === 'file') urlFor(c.id).catch(() => {}); // 预先准备，以便拖到桌面
-  prepDragFile(c.id).catch(() => {}); // 预先准备，以便拖到别的网站 / Agent
-  // 多选时一起准备，拖一张就能把选中的全部带出去
-  if (state.selected.has(c.id)) [...state.selected].slice(0, 30).forEach((id) => prepDragFile(id).catch(() => {}));
+  // 跳过超大文件（> 25 MB）的悬停预读，避免快速划过列表引发内存飙升或云端重复下载
+  if (c.kind === 'file' && (Number(c.size) || 0) <= 25 * 1024 * 1024) {
+    urlFor(c.id).catch(() => {});
+  }
+  if ((Number(c.size) || 0) <= 10 * 1024 * 1024) {
+    prepDragFile(c.id).catch(() => {});
+  }
+  if (state.selected.has(c.id)) {
+    [...state.selected].slice(0, 12).forEach((sid) => {
+      const sc = findCard(sid);
+      if (sc && (Number(sc.size) || 0) <= 10 * 1024 * 1024) prepDragFile(sid).catch(() => {});
+    });
+  }
 });
-document.addEventListener('pointerleave', () => { hoverGroup = null; highlightGroup(null); });
+document.addEventListener('pointerleave', () => { hoverGroup = null; lastHoveredCardId = ''; highlightGroup(null); });
 document.addEventListener('dragstart', (e) => {
   const el = e.target.closest?.('.card');
   if (!el) return;
   const card = findCard(el.dataset.id);
+  if (!card) return;
   state.dragId = card.id;
   closeMenu();
   e.dataTransfer.effectAllowed = 'copyMove';
@@ -11976,7 +12034,11 @@ async function applySharedItemsToLocal(items = [], { jumpOnMeta = false } = {}) 
     if (!it) continue;
     if (it.deleted) {
       if (it.kind === 'card-rec' && typeof it.id === 'string' && it.id.startsWith('card_')) {
-        cardIdsToDelete.push(it.id.slice(5));
+        const cid = it.id.slice(5);
+        const lc = localCardMap.get(cid);
+        if (lc && (Number(it.updatedAt) || 0) >= (Number(lc.updatedAt) || 0)) {
+          cardIdsToDelete.push(cid);
+        }
       }
       continue;
     }
@@ -11989,7 +12051,7 @@ async function applySharedItemsToLocal(items = [], { jumpOnMeta = false } = {}) 
       if (remoteCol.kind === 'canvas' && localCol?.kind === 'canvas') {
         const merged = collab.mergeBoardState(localCol, remoteCol, collabSession?.tombstones || {});
         colsToPut.push({ ...localCol, ...remoteCol, shapes: merged.shapes, links: merged.links, comments: merged.comments });
-      } else {
+      } else if (!localCol || (Number(remoteCol.updatedAt || it.updatedAt) || 0) >= (Number(localCol.updatedAt) || 0)) {
         colsToPut.push(remoteCol);
       }
     } else if (it.kind === 'card-rec') {
@@ -12312,6 +12374,8 @@ async function ensureTeamInit() {
           teamState.activeWsId = '';
           teamState.sharedCount = 0;
           teamState.activity = [];
+          for (const k of Object.keys(shareMap)) delete shareMap[k];
+          saveShareMap();
           ls.set('activeTeamWs', '');
         }
         updateTeamChip();

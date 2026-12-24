@@ -8,8 +8,10 @@ export const naturalCompare = (a, b) => collator.compare(String(a ?? ''), String
 export function normalizeRelPath(p) {
   return String(p || '')
     .replace(/\\/g, '/')
-    .replace(/\/+/g, '/')
-    .replace(/^\/+|\/+$/g, '');
+    .replace(/^[a-zA-Z]:/, '')
+    .split('/')
+    .filter((seg) => seg && seg !== '.' && seg !== '..')
+    .join('/');
 }
 
 export function isIgnoredFile(name) {

@@ -22,6 +22,9 @@ export function open() {
     };
     req.onerror = () => reject(req.error);
     req.onblocked = () => reject(new Error('数据库被其他标签页占用，请关闭其他标签页后刷新'));
+  }).catch((err) => {
+    dbPromise = null;
+    throw err;
   });
   return dbPromise;
 }
@@ -192,7 +195,7 @@ export function setSnapshotListener(fn) { onSnapStatus = fn; }
 export function getSnapshotInfo() { return snapLastInfo; }
 
 export function scheduleAutoSnapshot(delay = 2500) {
-  if (typeof window === 'undefined' || !window.showDirectoryPicker) return;
+  if (typeof window === 'undefined') return;
   if (snapTimer) clearTimeout(snapTimer);
   snapTimer = setTimeout(() => {
     snapTimer = 0;
@@ -789,6 +792,9 @@ export async function readBackup(file) {
   const head = new Uint8Array(await file.slice(0, 8).arrayBuffer());
   if (new TextDecoder().decode(head.slice(0, 4)) !== MAGIC) throw new Error('不是有效的工作台备份文件');
   const len = new DataView(head.buffer).getUint32(4, true);
+  if (len === 0 || len > 50 * 1024 * 1024 || 8 + len > file.size) {
+    throw new Error('备份文件索引已损坏或超出安全大小限制');
+  }
   const manifest = JSON.parse(await file.slice(8, 8 + len).text());
   if (manifest.app !== 'personal-workbench') throw new Error('备份文件来源不匹配');
   return { manifest, base: 8 + len, file };

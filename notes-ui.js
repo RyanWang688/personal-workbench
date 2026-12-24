@@ -243,28 +243,39 @@ export function createNotesController(host) {
     el.classList.toggle('saving', !!saving);
   }
 
+  const pendingDocs = new Map();
+  async function flushPendingDocs({ structural = false } = {}) {
+    clearTimeout(saveTimer);
+    saveTimer = 0;
+    if (!pendingDocs.size) return;
+    const batch = [...pendingDocs.values()];
+    pendingDocs.clear();
+    let failed = false;
+    for (const target of batch) {
+      try {
+        await host.saveDoc(target, { structural });
+      } catch (err) {
+        failed = true;
+        console.warn('saveDoc failed', target?.id, err);
+      }
+    }
+    setSaveStatus(false);
+    if (failed) host.toast?.('笔记保存失败，请检查存储空间', { error: true });
+  }
+
   async function persistDoc(doc, { immediate = false, structural = false } = {}) {
     if (!doc) return;
     doc.updatedAt = Date.now();
     invalidateGraph();
     if (immediate) {
-      clearTimeout(saveTimer);
-      pendingDoc = null;
-      await host.saveDoc(doc, { structural });
-      setSaveStatus(false);
+      pendingDocs.set(doc.id, doc);
+      await flushPendingDocs({ structural });
       return;
     }
     setSaveStatus(true);
-    pendingDoc = doc;
+    pendingDocs.set(doc.id, doc);
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(async () => {
-      const target = pendingDoc;
-      pendingDoc = null;
-      if (target) {
-        await host.saveDoc(target, { structural: false });
-        setSaveStatus(false);
-      }
-    }, 260);
+    saveTimer = setTimeout(() => { flushPendingDocs({ structural: false }); }, 260);
   }
 
   async function createNewNote({ title = '无标题笔记', parentId = null, icon = '📝', openInFloat = false } = {}) {
@@ -1304,7 +1315,7 @@ export function createNotesController(host) {
       scroller?.addEventListener('scroll', () => {
         if (doc.blocks.length > blocksLimit && scroller.scrollTop + scroller.clientHeight + 360 >= scroller.scrollHeight) {
           blocksLimit += BLOCK_BATCH;
-          renderBlocksContainer(blocksEl, doc, blocksLimit, onMutate);
+          renderBlocksContainer(blocksEl, doc, blocksLimit, onMutate, { minimal: isQuickApp });
         }
       }, { passive: true });
 
@@ -1833,10 +1844,12 @@ export function createNotesController(host) {
       const up = () => {
         window.removeEventListener('pointermove', move);
         window.removeEventListener('pointerup', up);
+        window.removeEventListener('pointercancel', up);
         host.ls.set('floatNoteBox', { v: 3, x: floatState.x, y: floatState.y, w: floatState.w, h: floatState.h });
       };
       window.addEventListener('pointermove', move);
       window.addEventListener('pointerup', up);
+      window.addEventListener('pointercancel', up);
     });
 
     // Resize handle
@@ -1853,10 +1866,12 @@ export function createNotesController(host) {
       const up = () => {
         window.removeEventListener('pointermove', move);
         window.removeEventListener('pointerup', up);
+        window.removeEventListener('pointercancel', up);
         host.ls.set('floatNoteBox', { v: 3, x: floatState.x, y: floatState.y, w: floatState.w, h: floatState.h });
       };
       window.addEventListener('pointermove', move);
       window.addEventListener('pointerup', up);
+      window.addEventListener('pointercancel', up);
     });
   }
 

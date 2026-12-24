@@ -77,6 +77,7 @@ export function clonePlain(obj) {
 }
 
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const tombstoneAt = (tombs, id) => (tombs && id && !DANGEROUS_KEYS.has(id) && Object.hasOwn(tombs, id) ? Number(tombs[id]) || 0 : 0);
 export function mergeTombstones(a = {}, b = {}) {
   const out = {};
   for (const [id, ts] of Object.entries(a || {})) {
@@ -101,15 +102,15 @@ export function mergeComments(localComments = [], remoteComments = [], tombstone
     for (const r of localReplies || []) {
       if (!r?.id) continue;
       const ru = Number(r._u || r.createdAt || 1);
-      if ((tombstones[r.id] || 0) >= ru) continue;
+      if (tombstoneAt(tombstones, r.id) >= ru) continue;
       rMap.set(r.id, clonePlain({ ...r, _u: ru }));
     }
     for (const r of remoteReplies || []) {
       if (!r?.id) continue;
       const ru = Number(r._u || r.createdAt || 1);
-      if ((tombstones[r.id] || 0) >= ru) {
+      if (tombstoneAt(tombstones, r.id) >= ru) {
         const cur = rMap.get(r.id);
-        if (cur && (tombstones[r.id] || 0) >= (cur._u || 1)) rMap.delete(r.id);
+        if (cur && tombstoneAt(tombstones, r.id) >= (cur._u || 1)) rMap.delete(r.id);
         continue;
       }
       const cur = rMap.get(r.id);
@@ -126,7 +127,7 @@ export function mergeComments(localComments = [], remoteComments = [], tombstone
     const u = Number(cm._u || cm.createdAt || 1);
     const replies = mergeReplies(cm.replies, []);
     const maxRU = replies.reduce((m, r) => Math.max(m, Number(r._u || r.createdAt || 0)), 0);
-    if ((tombstones[cm.id] || 0) >= Math.max(u, maxRU)) continue;
+    if (tombstoneAt(tombstones, cm.id) >= Math.max(u, maxRU)) continue;
     map.set(cm.id, clonePlain({ ...cm, replies, _u: u }));
   }
 
@@ -134,8 +135,8 @@ export function mergeComments(localComments = [], remoteComments = [], tombstone
     if (!cm?.id) continue;
     const u = Number(cm._u || cm.createdAt || 1);
     const cur = map.get(cm.id);
-    if (tombstones[cm.id]) {
-      const deadAt = tombstones[cm.id];
+    const deadAt = tombstoneAt(tombstones, cm.id);
+    if (deadAt) {
       const curMax = cur ? Math.max(Number(cur._u || cur.createdAt || 1), (cur.replies || []).reduce((m, r) => Math.max(m, Number(r._u || r.createdAt || 0)), 0)) : 0;
       const remMax = Math.max(u, (cm.replies || []).reduce((m, r) => Math.max(m, Number(r._u || r.createdAt || 0)), 0));
       if (deadAt >= remMax) {
@@ -337,23 +338,25 @@ export class BlobAssembler {
   receive(msg) {
     if (!msg || msg.type !== 'blob-chunk' || !msg.cardId) return null;
     if (this.transfers.size > 0) this.prune();
+    const total = Number(msg.total);
+    const idx = Number(msg.index);
+    if (!Number.isInteger(total) || total < 1 || total > 2048) return null;
+    if (!Number.isInteger(idx) || idx < 0 || idx >= total) return null;
     const key = msg.transferId || `${msg.cardId}:${msg.kind || 'main'}`;
     let t = this.transfers.get(key);
-    if (!t || t.total !== msg.total) {
+    if (!t || t.total !== total) {
       t = {
         cardId: msg.cardId,
         kind: msg.kind || 'main',
         mime: msg.mime || 'application/octet-stream',
-        size: msg.size || 0,
-        total: msg.total || 1,
-        parts: new Array(msg.total || 1).fill(null),
+        size: Number(msg.size) || 0,
+        total,
+        parts: new Array(total).fill(null),
         received: 0,
         updatedAt: Date.now(),
       };
       this.transfers.set(key, t);
     }
-    const idx = msg.index;
-    if (idx < 0 || idx >= t.total) return null;
     if (!t.parts[idx]) {
       t.parts[idx] = base64ToUint8(msg.data || '');
       t.received++;

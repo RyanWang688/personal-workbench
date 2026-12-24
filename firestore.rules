@@ -35,7 +35,7 @@ rules_version = '2';
 //   - kind: string (required, 1..40 chars)
 //   - title: string (required, 0..200 chars)
 //   - data: map (max 100 keys) | string (max 500000 chars) (optional)
-//   - updatedAt: number | timestamp (required)
+//   - updatedAt: number (> 0, <= request.time.toMillis() + 300000) | timestamp (required)
 //   - updatedBy: string (required, == request.auth.uid on write)
 //   - updatedByName: string (required, 0..100 chars)
 //   - deleted: bool (optional)
@@ -98,6 +98,11 @@ service cloud.firestore {
 
     function isTimeValue(val) {
       return val is number || val is timestamp;
+    }
+
+    function isValidItemUpdatedAt(val) {
+      return (val is number && val > 0 && val <= request.time.toMillis() + 300000) ||
+        val is timestamp;
     }
 
     function isValidEmail(email) {
@@ -307,7 +312,7 @@ service cloud.firestore {
         isValidString(data.kind, 1, 40) &&
         isValidString(data.title, 0, 200) &&
         (!('data' in data) || isValidItemData(data.data)) &&
-        isTimeValue(data.updatedAt) &&
+        isValidItemUpdatedAt(data.updatedAt) &&
         isValidString(data.updatedBy, 1, 128) &&
         isValidString(data.updatedByName, 0, 100) &&
         (!('deleted' in data) || data.deleted is bool);
@@ -408,16 +413,17 @@ service cloud.firestore {
       allow delete: if isAuthenticated() && isWorkspaceOwnerDoc(resource.data);
 
       // 3. Shared board columns, cards, folders, notes, canvases, file index
+      //    (__meta__ is reserved for workspace owner writes only)
       match /items/{itemId} {
         allow read: if isWorkspaceMember(wsId);
-        allow create: if isWorkspaceEditor(wsId) &&
+        allow create: if (itemId == '__meta__' ? isWorkspaceOwner(wsId) : isWorkspaceEditor(wsId)) &&
           isValidWorkspaceItem(request.resource.data, itemId) &&
           request.resource.data.updatedBy == request.auth.uid;
-        allow update: if isWorkspaceEditor(wsId) &&
+        allow update: if (itemId == '__meta__' ? isWorkspaceOwner(wsId) : isWorkspaceEditor(wsId)) &&
           isValidWorkspaceItem(request.resource.data, itemId) &&
           request.resource.data.updatedBy == request.auth.uid &&
           areImmutableFieldsUnchanged(['id']);
-        allow delete: if isWorkspaceEditor(wsId);
+        allow delete: if itemId == '__meta__' ? isWorkspaceOwner(wsId) : isWorkspaceEditor(wsId);
       }
 
       // 4. Append-only team activity feed (immutable audit log)
