@@ -3765,7 +3765,7 @@ const insideBox = (f, b) => b.x >= f.x - 1 && b.y >= f.y - 1 && b.x + b.w <= f.x
 const TOOL_HINT = {
   frame: '拖出一个画框，把相关内容框在一起；拖动画框时，框里的便签、形状和文件会一起移动',
   sticky: '点击贴一张便签，或拖出大小', text: '点击放置文字框，然后直接输入', rect: '点击放置，或拖出大小（Shift 画正方形）',
-  ellipse: '点击放置，或拖出大小（Shift 画正圆）', diamond: '点击放置，或拖出大小', arrow: '从一个对象拖到另一个对象',
+  ellipse: '点击放置，或拖出大小（Shift 画正圆）', diamond: '点击放置，或拖出大小（Shift 画等宽菱形）', arrow: '从一个对象拖到另一个对象',
   comment: '点击画布或任意卡片 / 形状添加备注评论，协作者会收到实时提醒',
   sticker: '点击画布或任意便签贴上贴纸；也可直接从左侧面板拖上去',
 };
@@ -5055,7 +5055,14 @@ function boardMove(e) {
     if (e.shiftKey) w = h = Math.max(w, h);
     let x = p.x < bd.p0.x ? bd.p0.x - w : bd.p0.x, y = p.y < bd.p0.y ? bd.p0.y - h : bd.p0.y;
     if (e.altKey) { w *= 2; h *= 2; x = bd.p0.x - w / 2; y = bd.p0.y - h / 2; } // Alt：从按下的点向四周画
-    if (!bd.ghost) { bd.ghost = document.createElement('div'); bd.ghost.className = `shape-ghost st-${bd.t}`; $('#world').appendChild(bd.ghost); }
+    if (!bd.ghost) {
+      bd.ghost = document.createElement('div');
+      bd.ghost.className = `shape-ghost st-${bd.t}`;
+      if (bd.t === 'diamond') {
+        bd.ghost.innerHTML = '<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><polygon points="50,1.5 98.5,50 50,98.5 1.5,50" vector-effect="non-scaling-stroke"/></svg>';
+      }
+      $('#world').appendChild(bd.ghost);
+    }
     Object.assign(bd.ghost.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
     bd.box = { x, y, w, h };
     showSizeTip(e, w, h);

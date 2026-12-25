@@ -1445,7 +1445,18 @@ body.board-dragging .group-box:not(.scaling), body.is-dragging-card .group-box {
 .canvas-palette .icon-btn.locked::before { content: ''; position: absolute; right: 4px; bottom: 4px; width: 6px; height: 6px; border-radius: 2px; background: var(--accent); }
 .canvas-palette .icon-btn:active { transform: scale(.88); }
 .shape-ghost { position: absolute; border: calc(1.5px * var(--iz, 1)) dashed var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); border-radius: 4px; pointer-events: none; z-index: 99998; }
+.shape-ghost.st-round { border-radius: 22px; }
 .shape-ghost.st-ellipse { border-radius: 50%; }
+.shape-ghost.st-diamond { border: 0; background: none; }
+.shape-ghost.st-diamond svg { width: 100%; height: 100%; display: block; overflow: visible; fill: none; stroke: none; }
+.shape-ghost.st-diamond polygon {
+  fill: color-mix(in srgb, var(--accent) 8%, transparent);
+  stroke: var(--accent);
+  stroke-width: 1.5px;
+  stroke-dasharray: 6 4;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
 
 .links { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; z-index: 0; }
 .link .ln { fill: none; stroke: var(--lc); stroke-width: 2.4; stroke-linecap: round; vector-effect: non-scaling-stroke; } /* 线宽在屏幕上固定，缩小时不会变成细丝 */
