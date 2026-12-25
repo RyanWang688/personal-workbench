@@ -99,6 +99,68 @@ export function parseSharedItem(docData) {
   return { ...docData, parsedData: parsed };
 }
 
+/**
+ * 计算单项隔离共享（看板 / 项目区 / 画板）的增量同步与删除墓碑计划：
+ * - upserts: 当前仍在共享范围内的列/子文件夹/画布与卡片
+ * - tombstones: 曾存在于云端或上次已知集合、如今被移出或删除的 col_* / card_* 条目
+ */
+export function computeScopedSyncPlan({ cols = [], cards = [], knownIds = null, remoteItems = null } = {}) {
+  const upserts = [];
+  const presentIds = new Set();
+  for (const col of cols) {
+    if (!col?.id) continue;
+    const id = `col_${col.id}`;
+    if (presentIds.has(id)) continue;
+    presentIds.add(id);
+    upserts.push({
+      id,
+      kind: 'column-rec',
+      title: col.title || col.kind || '区域',
+      data: col,
+      deleted: false,
+    });
+  }
+  for (const card of cards) {
+    if (!card?.id) continue;
+    const id = `card_${card.id}`;
+    if (presentIds.has(id)) continue;
+    presentIds.add(id);
+    upserts.push({
+      id,
+      kind: 'card-rec',
+      title: card.name || card.title || '卡片',
+      data: card,
+      deleted: false,
+    });
+  }
+  const baseline = new Set();
+  if (knownIds) {
+    for (const id of knownIds) {
+      if (typeof id === 'string' && id && id !== '__meta__') baseline.add(id);
+    }
+  }
+  if (Array.isArray(remoteItems)) {
+    for (const it of remoteItems) {
+      if (it && !it.deleted && typeof it.id === 'string' && it.id !== '__meta__') {
+        baseline.add(it.id);
+      }
+    }
+  }
+  const tombstones = [];
+  for (const oldId of baseline) {
+    if (presentIds.has(oldId)) continue;
+    if (!oldId.startsWith('col_') && !oldId.startsWith('card_')) continue;
+    tombstones.push({
+      id: oldId,
+      kind: oldId.startsWith('col_') ? 'column-rec' : 'card-rec',
+      title: '',
+      data: null,
+      deleted: true,
+    });
+  }
+  return { upserts, tombstones, presentIds };
+}
+
 async function loadFirebaseSdk() {
   if (sdk) return sdk;
   const [appMod, authMod, fsMod] = await Promise.all([

@@ -151,12 +151,13 @@ export function createNotesController(host) {
   let sidebarLimit = PAGE_BATCH;
   let blocksLimit = BLOCK_BATCH;
   const isCompactEnv = () => document.body.classList.contains('quicknote-app') || window.innerWidth <= 920;
+  const isOverlayOutlineEnv = () => isCompactEnv() || window.innerWidth <= 1180;
   let showSide = host.ls.get('notesSide', true) !== false;
   let showOutline = host.ls.get('notesOutline', true) !== false;
   let compactSideOpen = false;
   let compactOutlineOpen = false;
   const effSide = () => !zenMode && (isCompactEnv() ? compactSideOpen : showSide);
-  const effOutline = () => !zenMode && (isCompactEnv() ? compactOutlineOpen : showOutline);
+  const effOutline = () => !zenMode && (isOverlayOutlineEnv() ? compactOutlineOpen : showOutline);
   let zenMode = host.ls.get('notesZen', false) === true;
   let wideDoc = host.ls.get('notesWide', false) === true;
   let fontSizeScale = host.ls.get('notesFont', 'md'); // 'sm' | 'md' | 'lg'
@@ -166,7 +167,23 @@ export function createNotesController(host) {
   let graphDirty = true;
   let cachedGraph = null;
   let saveTimer = 0;
-  let pendingDoc = null;
+  function syncDrawerClasses(container) {
+    if (!container) return;
+    container.classList.toggle('is-compact', isCompactEnv());
+    container.classList.toggle('is-narrow-outline', isOverlayOutlineEnv());
+    container.classList.toggle('side-collapsed', !effSide());
+    container.classList.toggle('outline-collapsed', !effOutline());
+    container.classList.toggle('outline-drawer-open', !zenMode && isOverlayOutlineEnv() && compactOutlineOpen);
+    container.querySelector('#neSideBtn')?.classList.toggle('on', effSide());
+    container.querySelector('#neOutlineBtn')?.classList.toggle('on', effOutline());
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('resize', () => {
+      const container = document.getElementById('notesView');
+      if (!container || container.hidden) return;
+      syncDrawerClasses(container);
+    });
+  }
 
   // Global floating quick-note window state (v:3 compact default 296x320 + pinned)
   const rawBox = host.ls.get('floatNoteBox', null);
@@ -1169,9 +1186,7 @@ export function createNotesController(host) {
     const allTags = [...graph.tagMap.keys()].sort((a, b) => a.localeCompare(b, 'zh-CN')).slice(0, 30);
 
     container.classList.toggle('zen-mode', zenMode);
-    container.classList.toggle('side-collapsed', !effSide());
-    container.classList.toggle('outline-collapsed', !effOutline());
-    container.classList.toggle('is-compact', isCompactEnv());
+    syncDrawerClasses(container);
     container.dataset.font = fontSizeScale;
     container.innerHTML = `
       <aside class="notes-side" aria-label="笔记目录">
@@ -1424,24 +1439,18 @@ export function createNotesController(host) {
           showSide = !showSide;
           host.ls.set('notesSide', showSide);
         }
-        container.classList.toggle('side-collapsed', !effSide());
-        container.classList.toggle('outline-collapsed', !effOutline());
-        mainEl.querySelector('#neSideBtn')?.classList.toggle('on', effSide());
-        mainEl.querySelector('#neOutlineBtn')?.classList.toggle('on', effOutline());
+        syncDrawerClasses(container);
       });
       container.querySelector('#nsCloseDrawerBtn')?.addEventListener('click', () => {
         compactSideOpen = false;
-        container.classList.add('side-collapsed');
-        mainEl.querySelector('#neSideBtn')?.classList.remove('on');
+        syncDrawerClasses(container);
       });
       mainEl.addEventListener('pointerdown', (e) => {
-        if (!isCompactEnv() || (!compactSideOpen && !compactOutlineOpen)) return;
+        if ((!isCompactEnv() && !isOverlayOutlineEnv()) || (!compactSideOpen && !compactOutlineOpen)) return;
         if (e.target.closest('#neSideBtn, #neOutlineBtn')) return;
-        compactSideOpen = false;
-        compactOutlineOpen = false;
-        container.classList.add('side-collapsed', 'outline-collapsed');
-        mainEl.querySelector('#neSideBtn')?.classList.remove('on');
-        mainEl.querySelector('#neOutlineBtn')?.classList.remove('on');
+        if (isCompactEnv()) compactSideOpen = false;
+        if (isOverlayOutlineEnv()) compactOutlineOpen = false;
+        syncDrawerClasses(container);
       });
       const quickSwitchEl = mainEl.querySelector('#neQuickSwitch');
       if (isQuickApp) {
@@ -1491,18 +1500,15 @@ export function createNotesController(host) {
       });
       mainEl.querySelector('#neOutlineBtn')?.addEventListener('click', () => {
         if (zenMode) { zenMode = false; host.ls.set('notesZen', false); container.classList.remove('zen-mode'); mainEl.querySelector('#neZenBtn')?.classList.remove('on'); }
-        if (isCompactEnv()) {
+        if (isOverlayOutlineEnv()) {
           compactOutlineOpen = !compactOutlineOpen;
-          if (compactOutlineOpen) compactSideOpen = false;
+          if (compactOutlineOpen && isCompactEnv()) compactSideOpen = false;
         } else {
           showOutline = !showOutline;
           host.ls.set('notesOutline', showOutline);
         }
         renderOutlineAndLinks(container, doc);
-        container.classList.toggle('side-collapsed', !effSide());
-        container.classList.toggle('outline-collapsed', !effOutline());
-        mainEl.querySelector('#neSideBtn')?.classList.toggle('on', effSide());
-        mainEl.querySelector('#neOutlineBtn')?.classList.toggle('on', effOutline());
+        syncDrawerClasses(container);
       });
       mainEl.querySelector('#neZenBtn')?.addEventListener('click', () => {
         zenMode = !zenMode;

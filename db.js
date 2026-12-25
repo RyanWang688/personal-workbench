@@ -188,13 +188,16 @@ export const STATE_FILE = 'fangcun-state.json';
 let snapTimer = 0;
 let snapInFlight = false;
 let snapQueued = false;
+let snapDirty = false;
 let snapLastInfo = { at: 0, bytes: 0, error: null };
 let onSnapStatus = null;
 
 export function setSnapshotListener(fn) { onSnapStatus = fn; }
 export function getSnapshotInfo() { return snapLastInfo; }
+export function hasPendingSnapshot() { return snapDirty || Boolean(snapTimer) || snapInFlight; }
 
 export function scheduleAutoSnapshot(delay = 2500) {
+  snapDirty = true;
   if (typeof window === 'undefined') return;
   if (snapTimer) clearTimeout(snapTimer);
   snapTimer = setTimeout(() => {
@@ -237,6 +240,7 @@ export async function flushAutoSnapshot({ force = false } = {}) {
     if (mode === 'gdrive') {
       if (!cloudAdapter?.isConnected?.() || !cloudAdapter?.writeState) return null;
       const res = await cloudAdapter.writeState(payload);
+      snapDirty = false;
       snapLastInfo = { at: payload.updatedAt, bytes: res?.bytes || 0, error: null, cloud: true };
       onSnapStatus?.(snapLastInfo);
       return snapLastInfo;
@@ -257,6 +261,7 @@ export async function flushAutoSnapshot({ force = false } = {}) {
       await w.abort?.().catch(() => {});
       throw e;
     }
+    snapDirty = false;
     snapLastInfo = { at: payload.updatedAt, bytes, error: null, cloud: false };
     onSnapStatus?.(snapLastInfo);
     return snapLastInfo;
@@ -287,20 +292,68 @@ export async function readAutoSnapshot(dirHandle = null) {
   }
 }
 
-export async function applyAutoSnapshot(data) {
+export async function applyAutoSnapshot(data, { merge = false } = {}) {
   if (!data || data.app !== 'personal-workbench') throw new Error('快照文件格式无效');
   const cols = data.columns || [];
   const cards = data.cards || [];
   const refs = data.blobRefs || [];
+  const snapTs = Number(data.updatedAt) || 0;
+  let curColMap = null;
+  let curCardMap = null;
+  let curBlobMap = null;
+  if (merge) {
+    const [curCols, curCards, curBlobs] = await Promise.all([
+      getAll('columns'),
+      getAll('cards'),
+      getAll('blobs'),
+    ]);
+    curColMap = new Map(curCols.map((c) => [c.id, c]));
+    curCardMap = new Map(curCards.map((c) => [c.id, c]));
+    curBlobMap = new Map(curBlobs.map((b) => [b.id, b]));
+  }
+  let putCols = 0;
+  let putCards = 0;
+  let putRefs = 0;
   await tx(['columns', 'cards', 'blobs'], 'readwrite', (t) => {
     const colStore = t.objectStore('columns');
     const cardStore = t.objectStore('cards');
     const blobStore = t.objectStore('blobs');
-    for (const c of cols) colStore.put(c);
-    for (const c of cards) cardStore.put(c);
+    for (const c of cols) {
+      if (!c?.id) continue;
+      if (curColMap) {
+        const lc = curColMap.get(c.id);
+        const rt = Number(c.updatedAt ?? c._u ?? snapTs) || 0;
+        const lt = Number(lc?.updatedAt ?? lc?._u) || 0;
+        if (lc && lt > rt) continue;
+      }
+      colStore.put(c);
+      putCols++;
+    }
+    for (const c of cards) {
+      if (!c?.id) continue;
+      if (curCardMap) {
+        const lc = curCardMap.get(c.id);
+        const rt = Number(c.updatedAt ?? c.trashedAt ?? c.enteredAt ?? c.createdAt ?? snapTs) || 0;
+        const lt = Number(lc?.updatedAt ?? lc?.trashedAt ?? lc?.enteredAt ?? lc?.createdAt) || 0;
+        if (lc && lt > rt) continue;
+      }
+      cardStore.put(c);
+      putCards++;
+    }
     for (const r of refs) {
-      if (r?.id && r?.gdriveId) blobStore.put({ id: r.id, gdriveId: r.gdriveId, name: r.name || '', type: r.type || '', size: r.size || 0 });
-      else if (r?.id && r?.ext) blobStore.put({ id: r.id, ext: r.ext, type: r.type || '', size: r.size || 0 });
+      if (!r?.id) continue;
+      if (curBlobMap) {
+        const lb = curBlobMap.get(r.id);
+        // 保护离线期间保存在 IndexedDB 本地的二进制 Blob，不被纯指针覆盖
+        if (lb?.data && !lb.gdriveId && !lb.ext) continue;
+      }
+      if (r.gdriveId) {
+        blobStore.put({ id: r.id, gdriveId: r.gdriveId, name: r.name || '', type: r.type || '', size: r.size || 0 });
+        putRefs++;
+      } else if (r.ext) {
+        blobStore.put({ id: r.id, ext: r.ext, type: r.type || '', size: r.size || 0 });
+        putRefs++;
+      }
     }
   }, { relaxed: true });
   for (const key of ['categories', 'workCategories']) {
@@ -310,14 +363,16 @@ export async function applyAutoSnapshot(data) {
       await setMeta(key, [...new Set([...(cur || []), ...add])]);
     }
   }
-  snapLastInfo = { at: data.updatedAt || Date.now(), bytes: data.bytes || 0, error: null };
-  onSnapStatus?.(snapLastInfo);
-  return { columns: cols.length, cards: cards.length, refs: refs.length };
+  if (!snapDirty) {
+    snapLastInfo = { at: data.updatedAt || Date.now(), bytes: data.bytes || 0, error: null };
+    onSnapStatus?.(snapLastInfo);
+  }
+  return { columns: putCols, cards: putCards, refs: putRefs };
 }
 
 if (typeof document !== 'undefined') {
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden' && snapTimer) flushAutoSnapshot().catch(() => {});
+    if (document.visibilityState === 'hidden' && (snapTimer || snapDirty)) flushAutoSnapshot().catch(() => {});
   });
 }
 
@@ -603,6 +658,10 @@ export async function deleteCard(id) {
     t.objectStore('blobs').delete(`thumb:${id}`);
   });
   if (rec?.ext) await removeExternal(rec.ext);
+  if (rec?.gdriveId && cloudAdapter?.isConnected?.() && cloudAdapter?.remove) {
+    await cloudAdapter.remove(rec.gdriveId).catch(() => {});
+  }
+  scheduleAutoSnapshot();
 }
 
 /** 批量彻底删除卡片元数据、附件及缩略图 */

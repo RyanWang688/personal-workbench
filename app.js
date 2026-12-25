@@ -1,8 +1,8 @@
-import * as db from './db.js?v=12';
+import * as db from './db.js?v=13';
 import * as gd from './gdrive.js?v=2';
-import * as team from './team.js?v=3';
+import * as team from './team.js?v=4';
 import * as pv from './preview.js?v=8';
-import * as collab from './collab.js?v=9';
+import * as collab from './collab.js?v=10';
 import * as rn from './rename.js?v=1';
 import * as cpv from './canvas-preview.js?v=1';
 import * as zip from './zip.js?v=2';
@@ -12,7 +12,7 @@ import * as share from './share.js?v=3';
 import * as sk from './stickers.js?v=1';
 import * as rp from './rich-paste.js?v=1';
 import { createWelcomeNoteDoc, parseQuickNoteHash } from './notes-core.js?v=4';
-import { createNotesController } from './notes-ui.js?v=14';
+import { createNotesController } from './notes-ui.js?v=16';
 
 const TRASH = 'trash';
 const BOARD = 'board';
@@ -3263,6 +3263,25 @@ vp.addEventListener('pointerdown', (e) => {
   const mouse = e.pointerType === 'mouse';
   if (mouse && e.button > 1) return; // 右键仅用于菜单，不拖拽画布
   if (e.target.closest('.canvas-empty .btn')) return; // 空画布上的「从模板开始」按钮：别让画布抢走这次点击
+  // 触屏双指捏合抢占：若第一指刚按在未移动的形状/卡片上，第二指落下时立即平滑切换为双指缩放+平移
+  if (!mouse && pointers.size === 0 && ((bd && !bd.moved) || (cardDrag && !cardDrag.moved))) {
+    if (bd && !bd.moved) {
+      pointers.set(bd.pid, { x: bd.sx, y: bd.sy });
+      bd = null;
+      document.body.classList.remove('board-dragging');
+    }
+    if (cardDrag && !cardDrag.moved) {
+      pointers.set(cardDrag.id, { x: cardDrag.sx, y: cardDrag.sy });
+      cardDrag.el?.classList.remove('resizing');
+      cardDrag = null;
+    }
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    try { vp.setPointerCapture(e.pointerId); } catch {}
+    const [a, b] = [...pointers.values()];
+    pinch = { d: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
+    pan = null;
+    return;
+  }
   // 鼠标仅中键（e.button === 1）或按住空格可拖拽平移屏幕；左键在空白处用于拉框多选
   const forcePan = (mouse && e.button === 1) || (spaceDown && (!mouse || e.button === 0));
   if (forcePan) e.preventDefault();
@@ -3270,6 +3289,7 @@ vp.addEventListener('pointerdown', (e) => {
   if (!forcePan && (e.target.closest('.card .sel') || (e.ctrlKey || e.metaKey) && e.target.closest('.card'))) return;
   const cardHandle = !forcePan && e.target.closest('[data-card-handle]');
   if (cardHandle) {
+    if (!guardWritable('canvas', state.view)) return;
     const cardEl = cardHandle.closest('.card.on-canvas');
     const card = cardEl && findCard(cardEl.dataset.id);
     if (card) {
@@ -3303,7 +3323,7 @@ vp.addEventListener('pointerdown', (e) => {
   if (cardEl && !e.target.closest('.more, .export-handle, .card-expand-btn, .pdf-page-bar, .quick-rename-btn, .inline-rn-wrap, .canvas-card-hud, [data-card-handle]')) {
     const card = findCard(cardEl.dataset.id);
     if (cardEl.classList.contains('on-canvas')) pickCanvasCard(card.id);
-    if (card?.locked && cardEl.classList.contains('on-canvas')) { decorateBoard(); return; } // 锁定的卡片：只能选中，不能拖
+    if ((card?.locked || isActiveViewReadOnly()) && cardEl.classList.contains('on-canvas')) { decorateBoard(); return; } // 锁定或只读画布：只选中，不拖动
     const isMulti = cardEl.classList.contains('on-canvas') && !e.altKey && state.selected.has(card.id) && (state.selected.size > 1 || selShapes().length > 0);
     const groupCards = isMulti
       ? [...state.selected].map(findCard).filter((c) => c && c.columnId === state.view && !c.locked)
@@ -3324,16 +3344,18 @@ vp.addEventListener('pointerdown', (e) => {
     return;
   }
   if (cardEl) return;
-  // 鼠标左键不拖拽屏幕（仅中键或按住空格或触屏双指平移）
+  // 鼠标左键不拖拽屏幕（仅中键或按住空格）；触屏在空白处单指平滑拖拽、双指缩放+平移
   if (mouse && !forcePan) return;
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   try { vp.setPointerCapture(e.pointerId); } catch {}
   if (pointers.size === 2) {
     const [a, b] = [...pointers.values()];
-    pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) }; pan = null;
+    pinch = { d: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
+    if (pan) pan.wasPinch = true;
+    pan = null;
   } else {
     const c = cam();
-    pan = { sx: e.clientX, sy: e.clientY, x: c.x, y: c.y, moved: false, right: false, target: e.target, samples: [{ t: performance.now(), x: e.clientX, y: e.clientY }] };
+    pan = { sx: e.clientX, sy: e.clientY, x: c.x, y: c.y, moved: false, right: false, wasPinch: false, target: e.target, samples: [{ t: performance.now(), x: e.clientX, y: e.clientY }] };
   }
 });
 vp.addEventListener('pointerdown', stopInertia, true); // 滑动中再按下：立刻停住（像 Miro 一样「接住」画布）
@@ -3495,9 +3517,13 @@ vp.addEventListener('pointermove', (e) => {
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (pinch && pointers.size === 2) {
     const [a, b] = [...pointers.values()];
-    const d = Math.hypot(a.x - b.x, a.y - b.y);
-    zoomAt(d / pinch.d, (a.x + b.x) / 2, (a.y + b.y) / 2);
-    pinch.d = d;
+    const d = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
+    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    const c = cam();
+    c.x += mx - pinch.mx;
+    c.y += my - pinch.my;
+    zoomAt(d / pinch.d, mx, my);
+    pinch = { d, mx, my };
   } else if (pan) {
     const c = cam();
     c.x = pan.x + e.clientX - pan.sx; c.y = pan.y + e.clientY - pan.sy;
@@ -3606,6 +3632,12 @@ async function endPointer(e) {
         const sh = pan.target?.closest?.('.shape');
         const s = sh && shapeById(sh.dataset.sid);
         if (s) shapeMenu({ x: e.clientX, y: e.clientY }, s);
+      }
+    } else if (!pan.moved && !pan.right && !pan.wasPinch && e.type === 'pointerup' && e.pointerType !== 'mouse' && !pointers.size) {
+      if (!pan.target?.closest?.('.card, .shape, [data-lid], .comment-pin')) {
+        if (state.bsel) selectBoard(null);
+        if (state.pickedCard) pickCanvasCard(null);
+        if (state.selected.size) clearSelection();
       }
     }
   }
@@ -4498,6 +4530,7 @@ $('#world')?.addEventListener('click', async (e) => {
   }
 });
 function startEdit(id, opts = {}) {
+  if (!guardWritable('canvas', state.view)) return;
   let s = shapeById(id);
   if (!s) return;
   if (isSticker(s)) { editStickerText(id); return; }
@@ -4741,12 +4774,24 @@ function boardDown(e) {
   if (!isCanvas(state.view)) return false;
   if (e.target.closest('.sh-tx[contenteditable="true"], .sh-tx[contenteditable="plaintext-only"], [data-todo-toggle], [data-todo-add], [data-todo-del], [data-code-copy], [data-cell][contenteditable="true"], [data-cell][contenteditable="plaintext-only"], .todo-tx[contenteditable="true"], .todo-tx[contenteditable="plaintext-only"]')) return true;
   if (editingShape) finishEdit();
+  const readOnlyCanvas = isActiveViewReadOnly();
   const p = toWorld(e.clientX, e.clientY);
   const handle = e.target.closest('[data-handle]'), dot = e.target.closest('[data-dot]'), lend = e.target.closest('[data-lend]');
   const shapeEl = e.target.closest('.shape'), linkEl = e.target.closest('[data-lid]'), cardEl = e.target.closest('.card');
   const pinEl = e.target.closest('.comment-pin[data-cid]');
   const capture = () => { try { vp.setPointerCapture(e.pointerId); } catch {} };
   const base = { pid: e.pointerId, sx: e.clientX, sy: e.clientY, moved: false, snap: snapBoard() };
+  if (readOnlyCanvas) {
+    if (state.tool !== 'select') {
+      setTool('select');
+      toast('当前共享画板为只读模式');
+      return true;
+    }
+    if (handle || dot || lend || e.target.closest('[data-ghandle]')) {
+      toast('当前共享画板为只读模式');
+      return true;
+    }
+  }
   if (pinEl) {
     const cid = pinEl.dataset.cid;
     if (cid === 'draft') {
@@ -4755,6 +4800,7 @@ function boardDown(e) {
     }
     const cm = commentById(cid);
     if (cm) {
+      if (readOnlyCanvas) { openCommentThread(cm.id); return true; }
       bd = { ...base, mode: 'comment-drag', cm, pinEl, o: commentPos(cm) };
       capture();
       return true;
@@ -4834,9 +4880,9 @@ function boardDown(e) {
         if (c && !c.locked && !haveCards.has(c.id) && insideBox(f, box)) { cardItems.push({ card: c, el, x: c.x || 0, y: c.y || 0, w: box.w, h: box.h }); haveCards.add(c.id); }
       }
     }
-    if (!items.length && !cardItems.length) {
-      // 全是锁定的：只选中，不拖动；单击已选中的锁定对象提示怎么解锁
-      if (was && !e.shiftKey && shapeById(id)?.lk) toast('已锁定：先解锁（Ctrl + Shift + L 或格式条上的锁）才能移动和编辑');
+    if (readOnlyCanvas || (!items.length && !cardItems.length)) {
+      // 锁定或只读画板：只选中，不拖动
+      if (!readOnlyCanvas && was && !e.shiftKey && shapeById(id)?.lk) toast('已锁定：先解锁（Ctrl + Shift + L 或格式条上的锁）才能移动和编辑');
       bd = { ...base, mode: 'locked', clicked: id, shiftToggle: e.shiftKey && was };
       capture(); return true;
     }
@@ -4844,20 +4890,20 @@ function boardDown(e) {
     if (e.altKey) e.preventDefault();
     capture(); return true;
   }
-  if (e.button === 0 && state.tool === 'select' && !cardEl) {
-    // 左键在空白处按下并拖动：直接拉出多选框（Shift 可叠加多选）；若仅单击空白处则取消选中
+  if (e.button === 0 && state.tool === 'select' && !cardEl && (e.pointerType === 'mouse' || e.shiftKey)) {
+    // 鼠标左键（或按住 Shift）在空白处按下并拖动：拉出多选框；触屏单指留给画布平滑拖拽平移
     bd = { ...base, mode: 'marquee', p0: p, add: e.shiftKey, base: e.shiftKey ? [...selIds()] : [], baseCards: e.shiftKey ? [...state.selected] : [] };
     capture(); return true;
   }
   if (state.bsel) {
-    // 点在卡片上：只去掉形状的选中样式，不整体重绘（后面还要拖这张卡片）
+    // 点在卡片上：只去掉形状的选中样式，不整体重绘（后面还要拖这张卡片）；触屏平移在轻点松手时再取消选中
     if (cardEl) {
       state.bsel = null;
       $$('#world .shape.picked').forEach((x) => { x.classList.remove('picked'); x.querySelectorAll('.sh-h').forEach((h) => h.remove()); });
       decorateBoard(); drawLinks(); positionFmt();
-    } else selectBoard(null);
+    } else if (e.pointerType === 'mouse') selectBoard(null);
   }
-  if (!cardEl && state.pickedCard) pickCanvasCard(null);
+  if (!cardEl && state.pickedCard && e.pointerType === 'mouse') pickCanvasCard(null);
   return false;
 }
 // Alt + 拖动开始时：在原位置生成副本（连同它们之间的连线），之后拖动的是副本，原形状留在原地
@@ -6527,6 +6573,10 @@ async function handleDirectInputUpload(raw) {
 async function moveCard(id, areaId, index = 0, pos = null) {
   const card = findCard(id);
   if (!card) return;
+  if (isAreaReadOnly(card.columnId) || (areaId && areaId !== TRASH && isAreaReadOnly(areaId))) {
+    toast('当前共享内容为只读权限，无法移动或修改');
+    return;
+  }
   if (areaId === TRASH) return trashCard(id);
   if (isCanvas(areaId)) {
     const p = pos || (state.view === areaId ? viewCenter() : { x: 0, y: 0 });
@@ -6546,6 +6596,10 @@ async function moveCard(id, areaId, index = 0, pos = null) {
 async function trashCard(id) {
   const card = findCard(id);
   if (!card || card.columnId === TRASH) return;
+  if (isAreaReadOnly(card.columnId)) {
+    toast('当前共享内容为只读权限，无法删除');
+    return;
+  }
   if (!(await confirmStoreDelete([card]))) return; // 云仓库里的文件：删除前再确认一次
   if (state.zone !== TRASH) await animateOut(id);
   card.prevColumnId = card.columnId;
@@ -7648,7 +7702,8 @@ async function connectGoogleDrive({ clientIdInput = null, interactive = true, pu
         ok: '从云端加载',
       }));
       if (ok) {
-        await db.applyAutoSnapshot({ ...remote.data, bytes: remote.bytes });
+        await db.applyAutoSnapshot({ ...remote.data, bytes: remote.bytes }, { merge: !localEmpty && silent });
+        if (db.hasPendingSnapshot()) await db.flushAutoSnapshot();
         await load();
         render();
         queueThumbs();
@@ -9424,6 +9479,7 @@ async function pasteCanvasText(areaId, rawText, htmlText = '') {
 document.addEventListener('paste', async (e) => {
   // 输入框、对话框、正在编辑的便签 / 形状文字：交给它们自己处理，别变成新卡片
   if (e.target.closest?.('input, textarea, dialog') || e.target.isContentEditable || e.target.parentElement?.isContentEditable) return;
+  if (!guardWritable()) return;
   const files = [...(e.clipboardData?.files || [])];
   if (files.length) { e.preventDefault(); return addFiles(files.map((f) => f.name ? f : new File([f], `粘贴的图片-${Date.now()}.png`, { type: f.type }))); }
   const html = e.clipboardData?.getData('text/html') || '';
@@ -9481,13 +9537,49 @@ $('#dirInput').addEventListener('change', (e) => {
   return handleDirectInputUpload(raw);
 });
 $('#restoreInput').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) doRestore(f); });
-window.addEventListener('resize', closeMenu);
+function syncResponsiveSearchPlaceholder() {
+  const inp = $('#search');
+  if (!inp) return;
+  const touchUi = window.innerWidth <= 720 || matchMedia('(pointer: coarse)').matches;
+  inp.placeholder = touchUi ? '搜索文件和便签…' : '搜索文件和便签…  Ctrl+K';
+}
+syncResponsiveSearchPlaceholder();
+window.addEventListener('resize', () => {
+  closeMenu();
+  syncResponsiveSearchPlaceholder();
+  if (window.innerWidth > 1000 && document.body.classList.contains('drafts-open')) {
+    document.body.classList.remove('drafts-open');
+    $('.drafts-toggle')?.setAttribute('aria-expanded', 'false');
+  }
+});
+document.addEventListener('pointerdown', (e) => {
+  if (!document.body.classList.contains('drafts-open')) return;
+  if (e.target.closest?.('#drafts, .drafts-toggle, #menu, dialog')) return;
+  document.body.classList.remove('drafts-open');
+  $('.drafts-toggle')?.setAttribute('aria-expanded', 'false');
+});
 $('#board').addEventListener('scroll', closeMenu, { passive: true });
 
-channel && (channel.onmessage = async () => {
-  if (bd || cardDrag || editingShape) return;
-  await load(); render(); refreshStatus();
-});
+let bcReloadTimer = 0;
+let bcReloadDeferred = false;
+function scheduleBroadcastReload() {
+  if (bd || cardDrag || editingShape) {
+    bcReloadDeferred = true;
+    return;
+  }
+  if (bcReloadTimer) clearTimeout(bcReloadTimer);
+  bcReloadTimer = setTimeout(async () => {
+    bcReloadTimer = 0;
+    if (bd || cardDrag || editingShape) {
+      bcReloadDeferred = true;
+      return;
+    }
+    await load();
+    render();
+    refreshStatus();
+  }, 120);
+}
+channel && (channel.onmessage = scheduleBroadcastReload);
 
 // ---------- 画布多人实时协作（方案一：免服务器 P2P WebRTC + 同机极速双通道） ----------
 let collabSession = null;
@@ -10011,10 +10103,22 @@ async function applyRemoteSnapshot(pkt, isWelcome = false) {
 }
 
 async function flushDeferredCollab() {
-  if (!deferredCollabPkts.length || bd?.moved || cardDrag?.moved) return;
-  const list = deferredCollabPkts.splice(0, deferredCollabPkts.length);
-  for (const item of list) {
-    await enqueueCollabTask(() => applyRemoteSnapshot(item.pkt, item.isWelcome));
+  if (bd?.moved || cardDrag?.moved || editingShape) return;
+  if (deferredCollabPkts.length) {
+    const list = deferredCollabPkts.splice(0, deferredCollabPkts.length);
+    for (const item of list) {
+      await enqueueCollabTask(() => applyRemoteSnapshot(item.pkt, item.isWelcome));
+    }
+  }
+  if (deferredSharedBatches.length) {
+    const batches = deferredSharedBatches.splice(0, deferredSharedBatches.length);
+    for (const items of batches) {
+      await applySharedItemsToLocal(items, { jumpOnMeta: false });
+    }
+  }
+  if (bcReloadDeferred) {
+    bcReloadDeferred = false;
+    scheduleBroadcastReload();
   }
 }
 
@@ -10120,20 +10224,27 @@ function renderCollabUI() {
   const avs = $('#collabAvatars'), fbar = $('#collabFollowBar');
   const shareBtn = $('#canvasShareBtn'), shareTxt = $('#canvasShareBtnText'), liveDot = $('#canvasLiveDot');
   const isSharedCanvas = isCanvas(state.view) && Boolean(shareMap[`canvas:${state.view}`]);
+  const readOnlyCanvas = isCanvas(state.view) && isResourceReadOnly('canvas', state.view);
   const active = collabSession && isCanvas(state.view) && state.view === collabSession.canvasId;
   const st = active ? collabSession.getStatus() : null;
   const totalOnline = st?.totalOnline || 1;
   if (shareBtn) shareBtn.classList.toggle('is-shared', isSharedCanvas || Boolean(active));
   if (liveDot) liveDot.hidden = !(isSharedCanvas || active);
   if (shareTxt) {
-    shareTxt.textContent = (isSharedCanvas || active) && totalOnline > 1
-      ? `分享画板 · ${totalOnline}人`
-      : '分享画板';
+    if (readOnlyCanvas) {
+      shareTxt.textContent = totalOnline > 1 ? `仅查看 · ${totalOnline}人` : '仅查看';
+    } else {
+      shareTxt.textContent = (isSharedCanvas || active) && totalOnline > 1
+        ? `分享画板 · ${totalOnline}人`
+        : '分享画板';
+    }
   }
   if (shareBtn) {
-    shareBtn.title = (isSharedCanvas || active)
-      ? '已开启实时协作与云端保存 · 点击管理成员权限、复制链接或调整光标颜色'
-      : '分享画板（授予编辑权限即自动开启实时协作与光标同步）';
+    shareBtn.title = readOnlyCanvas
+      ? '当前画板为只读权限 · 可实时查看协作者光标与进度'
+      : (isSharedCanvas || active)
+        ? '已开启实时协作与云端保存 · 点击管理成员权限、复制链接或调整光标颜色'
+        : '分享画板（授予编辑权限即自动开启实时协作与光标同步）';
   }
   if (!avs) return;
   if (!active || !st) {
@@ -10408,8 +10519,8 @@ async function startCollabRoom(customRoomId = '', { autoCopy = true, quiet = fal
     canvasId: cvId,
     joining: joinMode,
     enableWebRTC: !sameBrowserActive,
-    user: prof,
-    getSnapshot: () => (collabSession?.joining ? null : buildCanvasSnapshot(collabSession?.canvasId || cvId)),
+    user: { ...prof, readOnly: isResourceReadOnly('canvas', cvId) },
+    getSnapshot: () => (collabSession?.joining || collabSession?.self?.readOnly ? null : buildCanvasSnapshot(collabSession?.canvasId || cvId)),
     getBlobById: async (cardId, kind) => (kind === 'thumb' ? db.getThumb(cardId) : db.getBlob(cardId)),
     onEvent: (type, detail) => {
       if (collabSession !== session) return;
@@ -11874,6 +11985,58 @@ const saveShareMap = () => ls.set('resourceShareMap', shareMap);
 const sharedCloudTimers = new Map();
 const sharedCloudPayloads = new Map();
 const sharedPushQueues = new Map();
+const wsKnownItems = new Map();       // wsId -> Set<itemId>
+const dirtySharedResources = new Map(); // `${rtype}:${rid}` -> job
+const deferredSharedBatches = [];
+
+function getSharedRole(resourceType, resourceId) {
+  if (!resourceType || !resourceId || !teamState.user) return '';
+  const wsId = shareMap[`${resourceType}:${resourceId}`];
+  if (!wsId) return '';
+  const ws = teamState.activeWsId === wsId ? teamState.activeWs : teamState.workspaces.find((w) => w.id === wsId);
+  return ws?.members?.[teamState.user.uid] || '';
+}
+
+function isResourceReadOnly(resourceType, resourceId) {
+  return getSharedRole(resourceType, resourceId) === 'viewer';
+}
+
+function isAreaReadOnly(areaId) {
+  if (!areaId) return false;
+  if (isCanvas(areaId)) return isResourceReadOnly('canvas', areaId);
+  const a = area(areaId);
+  if (!a) return false;
+  if (a.kind === 'column') return isResourceReadOnly('board', a.boardId || 'default-board');
+  if (a.kind === 'folder') {
+    let cur = a;
+    const seen = new Set();
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      if (isResourceReadOnly('folder', cur.id)) return true;
+      cur = cur.parentId ? area(cur.parentId) : null;
+    }
+  }
+  return false;
+}
+
+function isActiveViewReadOnly() {
+  if (isCanvas(state.view)) {
+    return isResourceReadOnly('canvas', state.view) || Boolean(collabSession && collabSession.canvasId === state.view && collabSession.self?.readOnly);
+  }
+  if (state.view === BOARD) return isResourceReadOnly('board', currentBoardId());
+  if (state.view === ARCHIVE) {
+    const f = openFolder();
+    return f ? isAreaReadOnly(f) : false;
+  }
+  return false;
+}
+
+function guardWritable(resourceType = '', resourceId = '', { quiet = false } = {}) {
+  const ro = (resourceType && resourceId) ? isResourceReadOnly(resourceType, resourceId) : isActiveViewReadOnly();
+  if (!ro) return true;
+  if (!quiet) toast('当前共享空间为只读模式，无法修改内容');
+  return false;
+}
 
 function collabRoomForCanvasWs(wsId) {
   const clean = String(wsId || '').toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 24);
@@ -11887,9 +12050,11 @@ function ensureAutoCanvasCollab(cvId) {
   const roomId = collabRoomForCanvasWs(wsId);
   if (!roomId) return;
   if (collabStartingCanvas === cvId) return;
+  const ro = isResourceReadOnly('canvas', cvId);
   if (collabSession && collabSession.canvasId === cvId && collabSession.roomId === roomId) {
     collabSession.autoShared = true;
     collabSession.wsId = wsId;
+    if (collabSession.self.readOnly !== ro) collabSession.updateSelf({ readOnly: ro });
     renderCollabUI();
     return;
   }
@@ -11948,6 +12113,15 @@ window.addEventListener('pagehide', flushPendingSharedCloudSaves);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') flushPendingSharedCloudSaves();
 });
+window.addEventListener('online', () => {
+  if (db.hasPendingSnapshot()) db.flushAutoSnapshot().catch(() => {});
+  if (teamState.user && team.isInitialized() && dirtySharedResources.size) {
+    for (const [key, job] of [...dirtySharedResources]) {
+      if (shareMap[key]) pushScopedResource(job.wsId, job, { silent: true });
+      else dirtySharedResources.delete(key);
+    }
+  }
+});
 
 function collectScopedRecords(resourceType, resourceId) {
   const cols = [];
@@ -11977,7 +12151,16 @@ function collectScopedRecords(resourceType, resourceId) {
   return { cols, cards };
 }
 
+function recordWorkspaceKnownItems(wsId, items = []) {
+  if (!wsId) return;
+  wsKnownItems.set(
+    wsId,
+    new Set(items.filter((i) => i && !i.deleted && i.id && i.id !== '__meta__').map((i) => i.id)),
+  );
+}
+
 async function pushScopedResource(wsId, { resourceType, resourceId, title }, { silent = false } = {}) {
+  const key = `${resourceType}:${resourceId}`;
   const prev = sharedPushQueues.get(wsId) || Promise.resolve();
   const task = prev.catch(() => {}).then(async () => {
     const ws = teamState.activeWsId === wsId ? teamState.activeWs : teamState.workspaces.find((w) => w.id === wsId);
@@ -11986,38 +12169,55 @@ async function pushScopedResource(wsId, { resourceType, resourceId, title }, { s
       if (!silent) toast('你当前是只读成员，无法推送修改', { error: true });
       return;
     }
+    if (!navigator.onLine) {
+      dirtySharedResources.set(key, { wsId, resourceType, resourceId, title });
+      if (!silent) toast('当前处于离线状态，恢复联网后将自动同步', { error: true });
+      return;
+    }
     const { cols, cards } = collectScopedRecords(resourceType, resourceId);
     const t = silent ? null : toast(`正在同步${RTYPE_LABEL[resourceType] || '项目'}「${title}」…`, { sticky: true });
     let skipped = 0;
     try {
-      await team.upsertSharedItem(wsId, {
-        id: '__meta__',
-        kind: 'share-meta',
-        title,
-        data: { resourceType, resourceId, title },
+      // __meta__ 仅由工作空间拥有者写入（Firestore 安全规则锁定 owner-only，防止协作者越权篡改绑定目标）
+      if (role === 'owner') {
+        await team.upsertSharedItem(wsId, {
+          id: '__meta__',
+          kind: 'share-meta',
+          title,
+          data: { resourceType, resourceId, title },
+        });
+      }
+      if (!wsKnownItems.has(wsId)) {
+        const existing = await team.fetchSharedItems(wsId).catch(() => []);
+        recordWorkspaceKnownItems(wsId, existing);
+      }
+      const plan = team.computeScopedSyncPlan({
+        cols,
+        cards,
+        knownIds: wsKnownItems.get(wsId),
       });
       let done = 0;
-      const total = cols.length + cards.length;
-      for (const col of cols) {
+      const total = plan.upserts.length + plan.tombstones.length;
+      for (const item of plan.upserts) {
         try {
-          await team.upsertSharedItem(wsId, { id: `col_${col.id}`, kind: 'column-rec', title: col.title || col.kind || '区域', data: col });
+          await team.upsertSharedItem(wsId, item);
         } catch (err) {
           skipped++;
-          console.warn('skip oversized/failed col sync', col.id, err);
+          console.warn('skip oversized/failed item sync', item.id, err);
         }
         done++;
-        if (t && (done % 10 === 0 || done === total)) t.set(`正在同步 ${done}/${total}…`);
+        if (t && (done % 15 === 0 || done === total)) t.set(`正在同步 ${done}/${total}…`);
       }
-      for (const card of cards) {
+      for (const tomb of plan.tombstones) {
         try {
-          await team.upsertSharedItem(wsId, { id: `card_${card.id}`, kind: 'card-rec', title: card.name || card.title || '卡片', data: card });
+          await team.upsertSharedItem(wsId, tomb);
         } catch (err) {
-          skipped++;
-          console.warn('skip oversized/failed card sync', card.id, err);
+          console.warn('failed tombstone sync', tomb.id, err);
         }
         done++;
-        if (t && (done % 20 === 0 || done === total)) t.set(`正在同步 ${done}/${total}…`);
       }
+      wsKnownItems.set(wsId, plan.presentIds);
+      dirtySharedResources.delete(key);
       if (!silent) {
         await team.logActivity(wsId, {
           kind: resourceType,
@@ -12028,6 +12228,7 @@ async function pushScopedResource(wsId, { resourceType, resourceId, title }, { s
         toast(skipped ? `已同步「${title}」（${skipped} 项过大已跳过）` : `已同步「${title}」（共 ${cols.length} 个结构与 ${cards.length} 张卡片）`);
       }
     } catch (e) {
+      dirtySharedResources.set(key, { wsId, resourceType, resourceId, title });
       if (t) {
         t.close();
         toast(`同步失败：${e?.message || e}`, { error: true });
@@ -12039,10 +12240,15 @@ async function pushScopedResource(wsId, { resourceType, resourceId, title }, { s
 }
 
 async function applySharedItemsToLocal(items = [], { jumpOnMeta = false } = {}) {
-  if (!items.length) return;
+  if (!items.length) return null;
+  if (!jumpOnMeta && (bd?.moved || cardDrag?.moved || editingShape)) {
+    deferredSharedBatches.push(items);
+    return null;
+  }
   let meta = null;
   const colsToPut = [];
   const cardsToPut = [];
+  const colIdsToDelete = [];
   const cardIdsToDelete = [];
   const localAreaMap = new Map(state.areas.map((a) => [a.id, a]));
   const localCardMap = new Map(state.cards.map((c) => [c.id, c]));
@@ -12055,6 +12261,13 @@ async function applySharedItemsToLocal(items = [], { jumpOnMeta = false } = {}) 
         const lc = localCardMap.get(cid);
         if (lc && (Number(it.updatedAt) || 0) >= (Number(lc.updatedAt) || 0)) {
           cardIdsToDelete.push(cid);
+        }
+      } else if (it.kind === 'column-rec' && typeof it.id === 'string' && it.id.startsWith('col_')) {
+        const colId = it.id.slice(4);
+        const lcol = localAreaMap.get(colId);
+        if (lcol && !(lcol.kind === 'board' && boards().length <= 1)) {
+          const lt = Number(lcol.updatedAt || lcol._u) || 0;
+          if ((Number(it.updatedAt) || 0) >= lt) colIdsToDelete.push(colId);
         }
       }
       continue;
@@ -12082,10 +12295,13 @@ async function applySharedItemsToLocal(items = [], { jumpOnMeta = false } = {}) 
   }
   if (colsToPut.length) await db.putMany('columns', colsToPut);
   if (cardsToPut.length) await db.putMany('cards', cardsToPut);
+  for (const colId of colIdsToDelete) {
+    if (localAreaMap.has(colId)) await db.del('columns', colId).catch(() => {});
+  }
   for (const cid of cardIdsToDelete) {
     if (localCardMap.has(cid)) await db.del('cards', cid).catch(() => {});
   }
-  if (colsToPut.length || cardsToPut.length || cardIdsToDelete.length) {
+  if (colsToPut.length || cardsToPut.length || colIdsToDelete.length || cardIdsToDelete.length) {
     const busyEditing = Boolean(bd?.moved || cardDrag?.moved || editingShape);
     await load();
     if (jumpOnMeta && meta?.resourceType && meta?.resourceId) {
@@ -12115,10 +12331,18 @@ async function activateTeamWorkspace(wsId, { jumpOnMeta = false } = {}) {
   team.subscribeWorkspace(wsId, {
     onWorkspace: (ws) => {
       teamState.activeWs = ws;
+      const idx = teamState.workspaces.findIndex((w) => w.id === ws.id);
+      if (idx >= 0) teamState.workspaces[idx] = ws;
+      else teamState.workspaces.unshift(ws);
       updateTeamChip();
+      if (isCanvas(state.view)) {
+        ensureAutoCanvasCollab(state.view);
+        renderCollabUI();
+      }
       teamState.repainter?.();
     },
     onItems: async (items) => {
+      recordWorkspaceKnownItems(wsId, items);
       teamState.sharedCount = items.filter((i) => !i.deleted && i.id !== '__meta__').length;
       const meta = await applySharedItemsToLocal(items, { jumpOnMeta: jumpOnMeta && !jumped });
       if (meta?.resourceType && meta?.resourceId) {
@@ -12339,6 +12563,7 @@ async function syncAllJoinedWorkspaces() {
   for (const ws of teamState.workspaces) {
     try {
       const items = await team.fetchSharedItems(ws.id);
+      recordWorkspaceKnownItems(ws.id, items);
       if (!items.length) continue;
       const meta = await applySharedItemsToLocal(items, { jumpOnMeta: false });
       if (meta?.resourceType && meta?.resourceId) {

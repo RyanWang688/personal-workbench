@@ -203,11 +203,20 @@ export function mergeBoardState(localBoard, remoteBoard, tombstones = {}) {
 
   const localU = Number(localBoard?._u || 0);
   const remoteU = Number(remoteBoard?._u || 0);
-  const title = remoteU >= localU && remoteBoard?.title ? remoteBoard.title : (localBoard?.title || remoteBoard?.title || '画布');
+  let title;
+  if (remoteU > localU && remoteBoard?.title) {
+    title = remoteBoard.title;
+  } else if (localU > remoteU && localBoard?.title) {
+    title = localBoard.title;
+  } else if (localBoard?.title && remoteBoard?.title) {
+    title = String(remoteBoard.title).localeCompare(String(localBoard.title)) >= 0 ? remoteBoard.title : localBoard.title;
+  } else {
+    title = localBoard?.title || remoteBoard?.title || '画布';
+  }
 
   return {
     title,
-    _u: Math.max(localU, remoteU, Date.now()),
+    _u: Math.max(localU, remoteU) || Date.now(),
     shapes,
     links,
     comments,
@@ -242,14 +251,15 @@ export function mergeCanvasCards(localCards = [], remoteCards = [], canvasId, to
       byId.set(clean.id, clean);
       added.push(clean);
     } else if (u >= Number(cur.updatedAt || 0)) {
+      const resolvedThumb = cur.thumb === 'ok' ? 'ok' : rc.thumb;
       const next = {
         ...cur,
         ...clonePlain(rc),
         columnId: canvasId,
         updatedAt: u,
-        // 保留本地已就绪的缩略图状态，避免重新触发不必要的骨架闪烁
-        thumb: cur.thumb === 'ok' ? 'ok' : rc.thumb,
       };
+      // 保留本地已就绪的缩略图状态，且不写入 undefined 属性
+      if (resolvedThumb !== undefined) next.thumb = resolvedThumb;
       byId.set(next.id, next);
       updated.push(next);
     }
@@ -416,6 +426,16 @@ export function loadPeerJS() {
 
 // ---------- 实时协作会话管理 ----------
 export class CollabSession {
+  static MUTATION_TYPES = new Set([
+    'welcome',
+    'board-sync',
+    'shape-live',
+    'cards-sync',
+    'card-live',
+    'comment-notify',
+    'blob-chunk',
+  ]);
+
   constructor({
     roomId,
     canvasId,
@@ -436,6 +456,7 @@ export class CollabSession {
       name: (user.name || '').trim() || `协作者 ${Math.floor(100 + Math.random() * 900)}`,
       color: user.color || COLLAB_COLORS[0].hex,
       colorLocked: Boolean(user.colorLocked),
+      readOnly: Boolean(user.readOnly),
       isHost: !joining,
     };
     this.onEvent = onEvent;
@@ -517,10 +538,11 @@ export class CollabSession {
     this.pendingBlobReqs?.clear?.();
   }
 
-  updateSelf({ name, color, colorLocked }) {
+  updateSelf({ name, color, colorLocked, readOnly }) {
     if (name && name.trim()) this.self.name = name.trim().slice(0, 24);
     if (color) this.self.color = color;
     if (typeof colorLocked === 'boolean') this.self.colorLocked = colorLocked;
+    if (typeof readOnly === 'boolean') this.self.readOnly = readOnly;
     this._announceHello(false);
     this._emit('peers', this.getPeers());
   }
@@ -557,11 +579,19 @@ export class CollabSession {
 
   send(type, payload = {}) {
     if (this.closed) return null;
+    if (this.self.readOnly && CollabSession.MUTATION_TYPES.has(type)) return null;
     const pkt = {
       msgId: uid(),
       roomId: this.roomId,
       senderId: this.self.id,
-      sender: { id: this.self.id, clientId: this.self.clientId, name: this.self.name, color: this.self.color, isHost: this.self.isHost },
+      sender: {
+        id: this.self.id,
+        clientId: this.self.clientId,
+        name: this.self.name,
+        color: this.self.color,
+        isHost: this.self.isHost,
+        readOnly: this.self.readOnly,
+      },
       ts: Date.now(),
       type,
       ...payload,
@@ -841,10 +871,11 @@ export class CollabSession {
       name: pkt.sender?.name || prev.name || '协作者',
       color: pkt.sender?.color || prev.color || COLLAB_COLORS[1].hex,
       isHost: Boolean(pkt.sender?.isHost),
+      readOnly: Boolean(pkt.sender?.readOnly),
       lastSeen: Date.now(),
     };
     const isNew = !this.peers.has(pkt.senderId);
-    const changedMeta = prev.name !== next.name || prev.color !== next.color || prev.isHost !== next.isHost;
+    const changedMeta = prev.name !== next.name || prev.color !== next.color || prev.isHost !== next.isHost || prev.readOnly !== next.readOnly;
     this.peers.set(pkt.senderId, next);
     if (isNew || changedMeta) this._resolveColorConflict();
     if (isNew || changedMeta || removedDup) {
@@ -860,6 +891,9 @@ export class CollabSession {
     if (pkt.msgId && this.seenMsgs.has(pkt.msgId)) return;
     this._rememberMsg(pkt.msgId);
 
+    const senderReadOnly = Boolean(pkt.sender?.readOnly || this.peers.get(pkt.senderId)?.readOnly);
+    if (senderReadOnly && CollabSession.MUTATION_TYPES.has(pkt.type)) return;
+
     // 房主节点承担星型中继（将某位 WebRTC 访客或本地通道的消息转发给其他远端访客）；
     // 同浏览器副标签页发出的本地消息也由主标签页代为转发给远端（避免副标签重复登录 WebRTC）
     if (this.self.isHost && this.rtcConns.size > 0) {
@@ -868,7 +902,7 @@ export class CollabSession {
       this._dispatchRaw(pkt, null, true);
     }
 
-    if (pkt.tombstones) {
+    if (pkt.tombstones && !senderReadOnly) {
       this.tombstones = mergeTombstones(this.tombstones, pkt.tombstones);
     }
 
@@ -885,14 +919,14 @@ export class CollabSession {
 
     switch (pkt.type) {
       case 'hello': {
-        if (pkt.requestSync && !this.joining) {
+        if (pkt.requestSync && !this.joining && !this.self.readOnly) {
           const snap = this.getSnapshot();
           if (snap) {
             this.send('welcome', { snapshot: snap, tombstones: this.tombstones });
           } else {
             this.send('ping', {});
           }
-        } else if (touched?.isNew) {
+        } else if (touched?.isNew || pkt.requestSync) {
           this.send('ping', {});
         }
         break;
