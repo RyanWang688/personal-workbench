@@ -4,7 +4,8 @@ import * as team from './team.js?v=4';
 import * as pv from './preview.js?v=8';
 import * as collab from './collab.js?v=10';
 import * as rn from './rename.js?v=1';
-import * as cpv from './canvas-preview.js?v=1';
+import * as gsh from './shapes.js?v=1';
+import * as cpv from './canvas-preview.js?v=2';
 import * as zip from './zip.js?v=2';
 import * as assoc from './assoc.js?v=1';
 import * as upTree from './upload-tree.js?v=2';
@@ -863,13 +864,8 @@ function renderCanvasMiniPreview(cv, cards) {
     const cx = (s.x + s.w / 2).toFixed(1), cy = (s.y + s.h / 2).toFixed(1);
 
     let body = '';
-    if (s.t === 'diamond') {
-      body = `<polygon points="${cx},${y} ${(s.x + s.w).toFixed(1)},${cy} ${cx},${(s.y + s.h).toFixed(1)} ${x},${cy}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
-    } else if (s.t === 'ellipse') {
-      body = `<ellipse cx="${cx}" cy="${cy}" rx="${(s.w / 2).toFixed(1)}" ry="${(s.h / 2).toFixed(1)}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
-    } else if (s.t !== 'text') {
-      const rx = s.t === 'round' ? Math.min(8, Math.min(s.w, s.h) * 0.22) : (s.t === 'sticky' ? 2.5 : 2);
-      body = `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx.toFixed(1)}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>`;
+    if (s.t !== 'text') {
+      body = gsh.renderMiniGeoShapeSVG(s, { fill, stroke, sw, dash });
     }
 
     let labelSVG = '';
@@ -3740,13 +3736,15 @@ const SH_COLORS = [
 ];
 const LINK_COLORS = [null, '#f2643b', '#d6455d', '#3b82f6', '#2f9e55', '#8b5cf6'];
 const SHAPE_NAMES = {
-  sticky: '便签', rect: '矩形', round: '圆角矩形', ellipse: '圆形', diamond: '菱形', text: '文字', frame: '画框', sticker: '贴纸',
+  sticky: '便签',
+  ...Object.fromEntries(gsh.GEO_SHAPES.map((g) => [g.id, g.label])),
+  text: '文字', frame: '画框', sticker: '贴纸',
   table: '表格', todo: '待办清单', code: '代码块', callout: '提示框', rich: '排版笔记',
 };
 const SH_DEF = {
-  sticky: { w: 200, h: 200, fill: 0, fs: 18, al: 'center' }, rect: { w: 200, h: 120, fill: 4, fs: 16, al: 'center' },
-  round: { w: 200, h: 120, fill: 5, fs: 16, al: 'center' }, ellipse: { w: 160, h: 160, fill: 2, fs: 16, al: 'center' },
-  diamond: { w: 180, h: 140, fill: 3, fs: 16, al: 'center' }, text: { w: 240, h: 44, fill: 'none', fs: 20, al: 'left' },
+  sticky: { w: 200, h: 200, fill: 0, fs: 18, al: 'center' },
+  ...Object.fromEntries(gsh.GEO_SHAPES.map((g) => [g.id, { w: g.w, h: g.h, fill: g.fill, fs: g.fs, al: g.al }])),
+  text: { w: 240, h: 44, fill: 'none', fs: 20, al: 'left' },
   // 画框：纯背景的分组框，永远在最底层（箭头画在它上面），拖动时带着框里的东西一起走
   frame: { w: 640, h: 420, fill: 'none', fs: 14, al: 'left' },
   table: { w: 460, h: 160, fill: 'none', fs: 14, al: 'left' },
@@ -3764,8 +3762,10 @@ const isWidget = (s) => rp.isWidgetType(s?.t);
 const insideBox = (f, b) => b.x >= f.x - 1 && b.y >= f.y - 1 && b.x + b.w <= f.x + f.w + 1 && b.y + b.h <= f.y + f.h + 1;
 const TOOL_HINT = {
   frame: '拖出一个画框，把相关内容框在一起；拖动画框时，框里的便签、形状和文件会一起移动',
-  sticky: '点击贴一张便签，或拖出大小', text: '点击放置文字框，然后直接输入', rect: '点击放置，或拖出大小（Shift 画正方形）',
-  ellipse: '点击放置，或拖出大小（Shift 画正圆）', diamond: '点击放置，或拖出大小（Shift 画等宽菱形）', arrow: '从一个对象拖到另一个对象',
+  sticky: '点击贴一张便签，或拖出大小',
+  text: '点击放置文字框，然后直接输入',
+  ...Object.fromEntries(gsh.GEO_SHAPES.map((g) => [g.id, g.hint])),
+  arrow: '从一个对象拖到另一个对象',
   comment: '点击画布或任意卡片 / 形状添加备注评论，协作者会收到实时提醒',
   sticker: '点击画布或任意便签贴上贴纸；也可直接从左侧面板拖上去',
 };
@@ -3773,6 +3773,7 @@ const ALIGN_OPS = { smart: '✨ 智能对齐行列', l: '左对齐', ch: '水平
 state.tool = 'select';
 state.toolLock = false;
 state.bsel = null; // { type: 'shape', ids: [...] } | { type: 'link', id }
+state.lastGeoShape = gsh.isGeoShape(ls.get('lastGeoShape', 'rect')) ? ls.get('lastGeoShape', 'rect') : 'rect';
 state.activeSticker = ls.get('activeSticker', 'done');
 state.stickerCat = ls.get('stickerCat', 'status');
 let editingShape = null, editSnap = null, editOrig = '', bd = null, hoverRef = null, boardRendering = false;
@@ -3892,10 +3893,12 @@ function shapeHTML(s) {
   }
   const col = shColor(s);
   const safeAl = s.al === 'left' || s.al === 'right' ? s.al : 'center';
+  const gDef = gsh.geoShapeById(safeT);
+  const padCss = gDef?.pad ? `--spad:${gDef.pad};` : '';
   const style = `left:${Math.round(s.x)}px;top:${Math.round(s.y)}px;width:${Math.round(s.w)}px;height:${Math.round(s.h)}px;z-index:${zi};`
-    + `--fs:${Number(s.fs) || 16}px;--sb:${col ? col.bg : 'transparent'};--sd:${col ? col.bd : 'var(--text-3)'};--tc:${col ? '#1f2023' : 'var(--text)'};text-align:${safeAl}`;
-  const bg = safeT === 'diamond'
-    ? '<svg class="sh-bg" viewBox="0 0 100 100" preserveAspectRatio="none"><polygon points="50,1.5 98.5,50 50,98.5 1.5,50" vector-effect="non-scaling-stroke"/></svg>'
+    + `${padCss}--fs:${Number(s.fs) || 16}px;--sb:${col ? col.bg : 'transparent'};--sd:${col ? col.bd : 'var(--text-3)'};--tc:${col ? '#1f2023' : 'var(--text)'};text-align:${safeAl}`;
+  const bg = gsh.isSvgGeoShape(safeT)
+    ? `<svg class="sh-bg" viewBox="0 0 100 100" preserveAspectRatio="none">${gsh.geoShapeSvgInner(safeT)}</svg>`
     : '<div class="sh-bg"></div>';
   // 整条边都能拖（看不见的感应条），四个角另有放大的感应区；看得见的小方块只是提示
   const handles = single && !s.lk ? ['n', 'e', 's', 'w'].map((k) => `<i class="sh-edge se-${k}" data-handle="${k}"></i>`).join('')
@@ -4050,10 +4053,7 @@ function edgePoint(b, tx, ty) {
   const c = centerOf(b), dx = tx - c.x, dy = ty - c.y;
   if (b.t === 'pt' || (!dx && !dy)) return c;
   const g = 5, hw = b.w / 2 + g, hh = b.h / 2 + g;
-  let k;
-  if (b.t === 'ellipse') k = 1 / Math.sqrt((dx * dx) / (hw * hw) + (dy * dy) / (hh * hh));
-  else if (b.t === 'diamond') k = 1 / (Math.abs(dx) / hw + Math.abs(dy) / hh);
-  else k = Math.min(hw / Math.abs(dx || 1e-9), hh / Math.abs(dy || 1e-9));
+  const k = gsh.shapeEdgeScale(b.t, dx, dy, hw, hh);
   return { x: c.x + dx * k, y: c.y + dy * k };
 }
 function linkGeom(l, override) {
@@ -4142,11 +4142,71 @@ function renderStickerPopover() {
     </div>
     <div class="sk-pop-foot">点选后在画布单击盖章，或直接拖到便签/卡片上</div>`;
 }
+function syncShapeToolButton() {
+  const btn = $('#shapeToolBtn');
+  const ico = $('#shapeToolIcon');
+  if (!btn || !ico) return;
+  const activeGeo = gsh.geoShapeById(state.tool);
+  const popOpen = Boolean($('#shapePopover') && !$('#shapePopover').hidden);
+  const isOn = Boolean(activeGeo) || popOpen;
+  btn.classList.toggle('on', isOn);
+  btn.classList.toggle('locked', Boolean(activeGeo) && state.toolLock);
+  btn.setAttribute('aria-expanded', String(popOpen));
+  btn.setAttribute('aria-pressed', String(Boolean(activeGeo)));
+  ico.innerHTML = activeGeo ? activeGeo.iconInner : gsh.SHAPES_COLLECTION_ICON;
+  btn.dataset.tip = activeGeo
+    ? `当前图形：${activeGeo.label}（点击切换其他图形）`
+    : '图形库 · 16 种基础与流程图图形';
+  btn.dataset.key = activeGeo?.key || '';
+}
+function renderShapePopover() {
+  const pop = $('#shapePopover');
+  if (!pop) return;
+  const curId = gsh.isGeoShape(state.tool) ? state.tool : state.lastGeoShape;
+  pop.innerHTML = `
+    <div class="sh-pop-head">
+      <b>图形库</b>
+      <span>共 ${gsh.GEO_SHAPES.length} 种</span>
+      <button type="button" class="icon-btn sk-pop-close" data-sh-close aria-label="关闭图形面板"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    </div>
+    <div class="sh-pop-body">
+      ${gsh.GEO_SHAPE_GROUPS.map((grp) => `
+        <div class="sh-pop-sec">
+          <div class="sh-pop-lbl">${esc(grp.label)}</div>
+          <div class="sh-pop-grid">
+            ${gsh.geoShapesInGroup(grp.id).map((item) => {
+              const on = curId === item.id;
+              const tip = `${item.label}${item.key ? `（快捷键 ${item.key}）` : ''}`;
+              return `<button type="button" class="sh-pick${on ? ' on' : ''}" data-pick-shape="${item.id}" title="${esc(tip)}" aria-label="${esc(item.label)}" aria-pressed="${on}">
+                <svg viewBox="0 0 24 24" aria-hidden="true">${item.iconInner}</svg>
+                <span>${esc(item.label)}</span>
+              </button>`;
+            }).join('')}
+          </div>
+        </div>
+      `).join('')}
+    </div>
+    <div class="sk-pop-foot">点选后在画布点击或拖拽绘制 · 双击图形可连续绘制</div>`;
+}
+function toggleShapePopover(force) {
+  const pop = $('#shapePopover');
+  if (!pop) return;
+  const show = typeof force === 'boolean' ? force : pop.hidden;
+  if (show && isCanvas(state.view)) {
+    toggleStickerPopover(false);
+    renderShapePopover();
+    pop.hidden = false;
+  } else {
+    pop.hidden = true;
+  }
+  syncShapeToolButton();
+}
 function toggleStickerPopover(force) {
   const pop = $('#stickerPopover');
   if (!pop) return;
   const show = typeof force === 'boolean' ? force : pop.hidden;
   if (show && isCanvas(state.view)) {
+    toggleShapePopover(false);
     renderStickerPopover();
     pop.hidden = false;
   } else {
@@ -4156,6 +4216,10 @@ function toggleStickerPopover(force) {
 function setTool(t, lock = false) {
   state.tool = t;
   state.toolLock = lock && t !== 'select';
+  if (gsh.isGeoShape(t)) {
+    state.lastGeoShape = t;
+    ls.set('lastGeoShape', t);
+  }
   $$('#canvasPalette [data-tool]').forEach((b) => {
     const on = b.dataset.tool === t;
     b.classList.toggle('on', on); b.classList.toggle('locked', on && state.toolLock); b.setAttribute('aria-pressed', on);
@@ -4164,16 +4228,52 @@ function setTool(t, lock = false) {
   updateToolHint(t);
   if (t === 'sticker' && isCanvas(state.view)) toggleStickerPopover(true);
   else toggleStickerPopover(false);
+  toggleShapePopover(false);
   hideDots();
 }
 function afterCreateTool() { if (!state.toolLock) setTool('select'); }
 $('#canvasPalette').addEventListener('click', (e) => {
+  if (e.target.closest('#shapeToolBtn')) {
+    e.stopPropagation();
+    toggleShapePopover();
+    return;
+  }
   const b = e.target.closest('[data-tool]');
   if (b) setTool(state.tool === b.dataset.tool && b.dataset.tool !== 'select' && !state.toolLock ? 'select' : b.dataset.tool);
 });
 $('#canvasPalette').addEventListener('dblclick', (e) => {
+  if (e.target.closest('#shapeToolBtn')) {
+    const target = gsh.isGeoShape(state.tool) ? state.tool : state.lastGeoShape;
+    setTool(target, true);
+    toggleShapePopover(false);
+    return;
+  }
   const b = e.target.closest('[data-tool]');
   if (b && b.dataset.tool !== 'select') setTool(b.dataset.tool, true);
+});
+$('#shapePopover')?.addEventListener('click', (e) => {
+  if (e.target.closest('[data-sh-close]')) {
+    toggleShapePopover(false);
+    return;
+  }
+  const pick = e.target.closest('[data-pick-shape]');
+  if (pick) {
+    setTool(pick.dataset.pickShape, false);
+    toggleShapePopover(false);
+  }
+});
+$('#shapePopover')?.addEventListener('dblclick', (e) => {
+  const pick = e.target.closest('[data-pick-shape]');
+  if (pick) {
+    setTool(pick.dataset.pickShape, true);
+    toggleShapePopover(false);
+  }
+});
+document.addEventListener('pointerdown', (e) => {
+  const pop = $('#shapePopover');
+  if (!pop || pop.hidden) return;
+  if (e.target.closest?.('#shapePopover, #shapeToolBtn')) return;
+  toggleShapePopover(false);
 });
 let skDrag = null;
 $('#stickerPopover')?.addEventListener('pointerdown', (e) => {
@@ -4593,7 +4693,8 @@ function fitShapeText(s, el) {
   if (s.t !== 'text') { fitSticky(s, el); return; } // 便签和各种形状：大小不变，字自动缩小
   if (s.t === 'frame') return; // 画框的标题在框外，不影响框的大小
   const tx = el.querySelector('.sh-tx');
-  const need = tx.scrollHeight + (s.t === 'text' ? 8 : s.t === 'diamond' ? s.h * 0.5 : s.t === 'ellipse' ? s.h * 0.3 : 28);
+  const gRatio = gsh.geoShapeById(s.t)?.padRatio;
+  const need = tx.scrollHeight + (s.t === 'text' ? 8 : gRatio ? s.h * gRatio : 28);
   if (need > s.h) el.style.height = `${Math.ceil(need)}px`;
   else if (s.t === 'text') el.style.height = `${Math.max(SH_DEF.text.h, Math.ceil(need))}px`;
   drawLinks();
@@ -4998,7 +5099,7 @@ function boardMove(e) {
     if (k.includes('w')) { x = o.x + dx; if (snapOn && (gx = nearest([x], bd.snapT.xs, tol))) x += gx.d; w = Math.max(min, o.x + o.w - x); x = o.x + o.w - w; }
     if (k.includes('s')) { h = Math.max(min, o.h + dy); if (snapOn && (gy = nearest([y + h], bd.snapT.ys, tol))) h += gy.d; }
     if (k.includes('n')) { y = o.y + dy; if (snapOn && (gy = nearest([y], bd.snapT.ys, tol))) y += gy.d; h = Math.max(min, o.y + o.h - y); y = o.y + o.h - h; }
-    if (k.length === 2 && (e.shiftKey || (s.t === 'ellipse' && o.w === o.h))) {
+    if (k.length === 2 && (e.shiftKey || (gsh.geoShapeById(s.t)?.proportionalResize && o.w === o.h))) {
       const m = Math.max(w, h); if (k.includes('w')) x = o.x + o.w - m; if (k.includes('n')) y = o.y + o.h - m; w = h = m; gx = gy = null;
     }
     if (e.altKey) {
@@ -5057,9 +5158,10 @@ function boardMove(e) {
     if (e.altKey) { w *= 2; h *= 2; x = bd.p0.x - w / 2; y = bd.p0.y - h / 2; } // Alt：从按下的点向四周画
     if (!bd.ghost) {
       bd.ghost = document.createElement('div');
-      bd.ghost.className = `shape-ghost st-${bd.t}`;
-      if (bd.t === 'diamond') {
-        bd.ghost.innerHTML = '<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><polygon points="50,1.5 98.5,50 50,98.5 1.5,50" vector-effect="non-scaling-stroke"/></svg>';
+      const svgInner = gsh.isSvgGeoShape(bd.t) ? gsh.geoShapeSvgInner(bd.t) : '';
+      bd.ghost.className = `shape-ghost st-${bd.t}${svgInner ? ' is-svg-ghost' : ''}`;
+      if (svgInner) {
+        bd.ghost.innerHTML = `<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${svgInner}</svg>`;
       }
       $('#world').appendChild(bd.ghost);
     }
@@ -5674,7 +5776,7 @@ async function applyFmt(act, v) {
         const was = s.t; s.t = v;
         if (v === 'text' && was !== 'text') { s.fill = 'none'; s.al = 'left'; }
         if (was === 'text' && v !== 'text' && !shColor(s)) { s.fill = SH_DEF[v].fill; s.al = 'center'; }
-        if (v === 'ellipse' || v === 'sticky') { const m = Math.max(s.w, s.h); if (Math.abs(s.w - s.h) < m * 0.5) s.w = s.h = m; }
+        if (v === 'sticky' || gsh.geoShapeById(v)?.proportionalResize) { const m = Math.max(s.w, s.h); if (Math.abs(s.w - s.h) < m * 0.5) s.w = s.h = m; }
         // 变成画框：保留原来的颜色（显示成淡淡的底色），标题左对齐；从画框变回来：文字居中
         if (v === 'frame' && was !== 'frame') { s.al = 'left'; s.fs = SH_DEF.frame.fs; if (!s.text) s.text = '画框'; }
         if (was === 'frame' && v !== 'frame') { s.al = SH_DEF[v].al; s.fs = SH_DEF[v].fs; }
@@ -5696,7 +5798,11 @@ async function applyFmt(act, v) {
       for (const s of list) {
         if (s.t === 'sticky') continue;
         const tx = shEl(s.id)?.querySelector('.sh-tx');
-        if (tx) { const pad = s.t === 'text' ? 8 : s.t === 'diamond' ? s.h * 0.5 : s.t === 'ellipse' ? s.h * 0.3 : 28; s.h = Math.max(s.t === 'text' ? 24 : s.h, Math.ceil(tx.scrollHeight + pad)); }
+        if (tx) {
+          const gRatio = gsh.geoShapeById(s.t)?.padRatio;
+          const pad = s.t === 'text' ? 8 : gRatio ? s.h * gRatio : 28;
+          s.h = Math.max(s.t === 'text' ? 24 : s.h, Math.ceil(tx.scrollHeight + pad));
+        }
       }
     }
   } else {
@@ -5876,9 +5982,7 @@ function tplPreview(T) {
   const shapes = T.shapes.map((s) => {
     const col = shColor(s), fill = col ? col.bg : 'none';
     if (s.t === 'text') return `<rect x="${s.x}" y="${s.y + s.h * 0.25}" width="${Math.min(s.w, s.text.length * s.fs * 0.9)}" height="${s.h * 0.5}" rx="6" class="tp-tx"/>`;
-    if (s.t === 'ellipse') return `<ellipse cx="${s.x + s.w / 2}" cy="${s.y + s.h / 2}" rx="${s.w / 2}" ry="${s.h / 2}" fill="${fill}"/>`;
-    if (s.t === 'diamond') return `<polygon points="${s.x + s.w / 2},${s.y} ${s.x + s.w},${s.y + s.h / 2} ${s.x + s.w / 2},${s.y + s.h} ${s.x},${s.y + s.h / 2}" fill="${fill}"/>`;
-    return `<rect x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" rx="${s.frame ? 16 : s.t === 'round' ? 14 : 4}" fill="${fill}" class="${s.frame ? 'tp-fr' : ''}"/>`;
+    return gsh.renderMiniGeoShapeSVG(s, { fill, extraClass: s.frame ? 'tp-fr' : '' });
   }).join('');
   return `<svg viewBox="${vb}" preserveAspectRatio="xMidYMid meet" aria-hidden="true">${lines}${shapes}</svg>`;
 }
@@ -5971,6 +6075,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (openCommentId) { closeCommentPop(); e.stopPropagation(); }
     else if (!$('#commentsPopover').hidden) { toggleCommentsPopover(false); e.stopPropagation(); }
+    else if ($('#shapePopover') && !$('#shapePopover').hidden) { toggleShapePopover(false); e.stopPropagation(); }
     else if (state.tool !== 'select') { setTool('select'); e.stopPropagation(); }
     else if (fmtPop) { fmtPop = null; positionFmt(); e.stopPropagation(); }
     else if (sel) { selectBoard(null); e.stopPropagation(); }
@@ -6867,6 +6972,7 @@ function setView(v) {
     const cp = $('#commentsPopover');
     if (cp) cp.hidden = true;
     toggleStickerPopover(false);
+    toggleShapePopover(false);
   }
   if (!isCanvas(v) && document.body.classList.contains('canvas-maximized')) toggleCanvasMax(false);
   state.view = v;

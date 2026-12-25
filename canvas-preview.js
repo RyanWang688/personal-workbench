@@ -1,3 +1,5 @@
+import { shapeEdgeScale } from './shapes.js?v=1';
+
 export const PREVIEW_W = 320;
 export const PREVIEW_H = 200;
 export const MAX_SHAPES = 120;
@@ -46,14 +48,7 @@ function edgePoint(b, tx, ty, gap = 2.5) {
   if (b.t === 'pt' || (!dx && !dy)) return c;
   const hw = b.w / 2 + gap;
   const hh = b.h / 2 + gap;
-  let k;
-  if (b.t === 'ellipse') {
-    k = 1 / Math.sqrt((dx * dx) / (hw * hw) + (dy * dy) / (hh * hh));
-  } else if (b.t === 'diamond') {
-    k = 1 / (Math.abs(dx) / hw + Math.abs(dy) / hh);
-  } else {
-    k = Math.min(hw / Math.abs(dx || 1e-9), hh / Math.abs(dy || 1e-9));
-  }
+  const k = shapeEdgeScale(b.t, dx, dy, hw, hh);
   return { x: c.x + dx * k, y: c.y + dy * k };
 }
 
