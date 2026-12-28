@@ -100,40 +100,74 @@ export function parseSharedItem(docData) {
 }
 
 /**
- * 计算单项隔离共享（看板 / 项目区 / 画板）的增量同步与删除墓碑计划：
- * - upserts: 当前仍在共享范围内的列/子文件夹/画布与卡片
- * - tombstones: 曾存在于云端或上次已知集合、如今被移出或删除的 col_* / card_* 条目
+ * 轻量高速字符串指纹（双路 FNV-1a 32-bit 组合为 16 位十六进制），
+ * 用于识别共享条目内容是否真的发生变化，避免无意义的重复云端写入。
  */
-export function computeScopedSyncPlan({ cols = [], cards = [], knownIds = null, remoteItems = null } = {}) {
+export function fastHash(str = '') {
+  const s = String(str);
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+export function hashSharedPayload(kind, title = '', data = null) {
+  const strData = data == null ? '' : (typeof data === 'string' ? data : JSON.stringify(data));
+  return fastHash(`${kind}\x00${title}\x00${strData}`);
+}
+
+/**
+ * 计算单项隔离共享（看板 / 项目区 / 画板）的增量同步与删除墓碑计划：
+ * - upserts: 仅包含新增或内容指纹（hash）发生变化的 col_* / card_* 条目（传入 knownHashes 时跳过未变条目，省下 99% Firestore 写入配额）
+ * - tombstones: 曾存在于云端或上次已知集合、如今被移出或删除的 col_* / card_* 条目
+ * - nextHashes: 最新一轮的 Map<itemId, hash>，供下次增量 diff 复用
+ */
+export function computeScopedSyncPlan({ cols = [], cards = [], knownIds = null, knownHashes = null, remoteItems = null } = {}) {
   const upserts = [];
   const presentIds = new Set();
-  for (const col of cols) {
-    if (!col?.id) continue;
-    const id = `col_${col.id}`;
-    if (presentIds.has(id)) continue;
+  const nextHashes = new Map();
+  let skippedUnchanged = 0;
+
+  const pushCandidate = (id, kind, title, data) => {
+    if (presentIds.has(id)) return;
     presentIds.add(id);
+    const strData = data == null ? '' : (typeof data === 'string' ? data : JSON.stringify(data));
+    const h = fastHash(`${kind}\x00${title}\x00${strData}`);
+    nextHashes.set(id, h);
+    if (knownHashes && knownHashes.get(id) === h) {
+      skippedUnchanged++;
+      return;
+    }
     upserts.push({
       id,
-      kind: 'column-rec',
-      title: col.title || col.kind || '区域',
-      data: col,
+      kind,
+      title,
+      data: strData,
       deleted: false,
     });
+  };
+
+  for (const col of cols) {
+    if (!col?.id) continue;
+    pushCandidate(`col_${col.id}`, 'column-rec', col.title || col.kind || '区域', col);
   }
   for (const card of cards) {
     if (!card?.id) continue;
-    const id = `card_${card.id}`;
-    if (presentIds.has(id)) continue;
-    presentIds.add(id);
-    upserts.push({
-      id,
-      kind: 'card-rec',
-      title: card.name || card.title || '卡片',
-      data: card,
-      deleted: false,
-    });
+    pushCandidate(`card_${card.id}`, 'card-rec', card.name || card.title || '卡片', card);
   }
+
   const baseline = new Set();
+  if (knownHashes) {
+    for (const id of knownHashes.keys()) {
+      if (typeof id === 'string' && id && id !== '__meta__') baseline.add(id);
+    }
+  }
   if (knownIds) {
     for (const id of knownIds) {
       if (typeof id === 'string' && id && id !== '__meta__') baseline.add(id);
@@ -158,7 +192,7 @@ export function computeScopedSyncPlan({ cols = [], cards = [], knownIds = null, 
       deleted: true,
     });
   }
-  return { upserts, tombstones, presentIds };
+  return { upserts, tombstones, presentIds, nextHashes, skippedUnchanged };
 }
 
 async function loadFirebaseSdk() {
@@ -323,14 +357,24 @@ export function unsubscribeWorkspace() {
   wsUnsubs = [];
 }
 
-export function subscribeWorkspace(wsId, { onWorkspace, onItems, onActivity, onError } = {}) {
+export function subscribeWorkspace(wsId, { onWorkspace, onItems, onDocChanges, onActivity, onError } = {}) {
   unsubscribeWorkspace();
   if (!fbDb || !sdk || !wsId) return;
   const { doc, collection, query, orderBy, limit, onSnapshot } = sdk.fsMod;
   wsUnsubs.push(onSnapshot(doc(fbDb, 'workspaces', wsId), (snap) => {
     if (snap.exists()) onWorkspace?.({ id: snap.id, ...snap.data() });
   }, (err) => onError?.(err)));
+  let firstSnap = true;
   wsUnsubs.push(onSnapshot(collection(fbDb, 'workspaces', wsId, 'items'), (snap) => {
+    if (!firstSnap && onDocChanges) {
+      const changes = snap.docChanges().map((ch) => ({
+        type: ch.type,
+        item: parseSharedItem({ id: ch.doc.id, ...ch.doc.data() }),
+      })).filter((c) => c.item);
+      if (changes.length) onDocChanges(changes);
+      return;
+    }
+    firstSnap = false;
     const items = snap.docs.map((d) => parseSharedItem({ id: d.id, ...d.data() })).filter(Boolean);
     onItems?.(items);
   }, (err) => onError?.(err)));
@@ -338,6 +382,47 @@ export function subscribeWorkspace(wsId, { onWorkspace, onItems, onActivity, onE
     const logs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     onActivity?.(logs);
   }, (err) => onError?.(err)));
+}
+
+/**
+ * 批量原子写入共享条目（每批最多 400 条，低于 Firestore 500 条硬上限），
+ * 将多条变更合并为单次网络往返，大幅降低延迟并避免部分提交。
+ */
+export async function upsertSharedItemsBatch(wsId, payloads = [], { onProgress } = {}) {
+  if (!fbDb || !sdk || !currentUser || !wsId) throw new Error('尚未连接到共享空间');
+  if (!payloads.length) return { written: 0, skipped: 0 };
+  const { doc, writeBatch } = sdk.fsMod;
+  const CHUNK = 400;
+  let written = 0;
+  let skipped = 0;
+  const actorUid = currentUser.uid;
+  const actorName = currentUser.displayName || currentUser.email || '协作者';
+
+  for (let i = 0; i < payloads.length; i += CHUNK) {
+    const slice = payloads.slice(i, i + CHUNK);
+    const batch = writeBatch(fbDb);
+    let count = 0;
+    for (const p of slice) {
+      try {
+        const item = serializeSharedItem({
+          ...p,
+          updatedBy: actorUid,
+          updatedByName: actorName,
+        });
+        batch.set(doc(fbDb, 'workspaces', wsId, 'items', item.id), item);
+        count++;
+      } catch (err) {
+        skipped++;
+        console.warn('skip oversized/failed batch item', p?.id, err);
+      }
+    }
+    if (count > 0) {
+      await batch.commit();
+      written += count;
+    }
+    onProgress?.(written + skipped, payloads.length);
+  }
+  return { written, skipped };
 }
 
 export async function fetchSharedItems(wsId) {

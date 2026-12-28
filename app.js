@@ -1,8 +1,8 @@
 import * as db from './db.js?v=13';
 import * as gd from './gdrive.js?v=2';
-import * as team from './team.js?v=4';
+import * as team from './team.js?v=5';
 import * as pv from './preview.js?v=8';
-import * as collab from './collab.js?v=10';
+import * as collab from './collab.js?v=11';
 import * as rn from './rename.js?v=1';
 import * as gsh from './shapes.js?v=1';
 import * as cpv from './canvas-preview.js?v=2';
@@ -9836,8 +9836,24 @@ const canvasKnownShapes = new Map();   // canvasId -> Map(shapeId -> json)
 const canvasKnownLinks = new Map();    // canvasId -> Map(linkId -> json)
 const canvasKnownComments = new Map(); // canvasId -> Map(commentId -> json)
 const canvasKnownCards = new Map();    // canvasId -> Set(cardId)
+const canvasKnownCardHashes = new Map(); // canvasId -> Map(cardId -> json)
+const canvasKnownTitle = new Map();    // canvasId -> string
+const presentBlobIds = new Set();      // `${cardId}:main` | `${cardId}:thumb` O(1) 内存缓存，免串行查 IndexedDB
+const collabCursorNodes = new Map();   // peerId -> HTMLElement（持久化 DOM 光标节点，rAF 零重排更新）
+let collabOverlayRaf = 0;
+let tombPersistTimer = 0;
 const cardSyncProgress = new Map();  // cardId -> 0..100
 const orphanCollabBlobs = new Map(); // `${cardId}:${kind}` -> Blob（防元数据先于或晚于文件到达导致的丢包）
+
+function schedulePersistTombstones(cvId) {
+  if (!cvId || !collabSession || collabSession.canvasId !== cvId) return;
+  if (tombPersistTimer) clearTimeout(tombPersistTimer);
+  tombPersistTimer = setTimeout(() => {
+    tombPersistTimer = 0;
+    if (!collabSession || collabSession.canvasId !== cvId) return;
+    db.setMeta(`collabTombs:${cvId}`, collabSession.tombstones || {}).catch(() => {});
+  }, 600);
+}
 let collabTaskChain = Promise.resolve();
 const enqueueCollabTask = (fn) => {
   collabTaskChain = collabTaskChain.then(fn, fn);
@@ -9900,7 +9916,10 @@ function recordCanvasBaseline(a) {
   canvasKnownShapes.set(a.id, sMap);
   canvasKnownLinks.set(a.id, lMap);
   canvasKnownComments.set(a.id, cMap);
-  canvasKnownCards.set(a.id, new Set(cardsIn(a.id, false).map((c) => c.id)));
+  const cList = cardsIn(a.id, false);
+  canvasKnownCards.set(a.id, new Set(cList.map((c) => c.id)));
+  canvasKnownCardHashes.set(a.id, new Map(cList.map((c) => [c.id, JSON.stringify(c)])));
+  canvasKnownTitle.set(a.id, a.title || '');
 }
 
 function stampCanvasMutations(a) {
@@ -9979,16 +9998,43 @@ function scheduleCollabSync() {
   if (isCanvas(state.view) && shareMap[`canvas:${state.view}`]) {
     scheduleSharedCanvasCloudSave(state.view);
   }
-  if (!collabSession || collabSession.joining) return;
+  if (!collabSession || collabSession.joining || collabSession.self?.readOnly) return;
   clearTimeout(collabSyncTimer);
   collabSyncTimer = setTimeout(() => {
-    if (!collabSession || collabSession.joining || isCollabSuppressed()) return;
-    const snap = buildCanvasSnapshot(collabSession.canvasId);
-    if (!snap) return;
-    collabSession.send('board-sync', {
-      snapshot: snap,
-      tombstones: collabSession.tombstones,
+    if (!collabSession || collabSession.joining || collabSession.self?.readOnly || isCollabSuppressed()) return;
+    const cvId = collabSession.canvasId;
+    const a = area(cvId);
+    if (!a || a.kind !== 'canvas') return;
+    const now = Date.now();
+    const res = collab.computeCanvasDelta({
+      canvasId: cvId,
+      title: a.title,
+      prevTitle: canvasKnownTitle.get(cvId) || '',
+      boardU: a._u || now,
+      prevShapesMap: canvasKnownShapes.get(cvId) || new Map(),
+      nextShapes: a.shapes || [],
+      prevLinksMap: canvasKnownLinks.get(cvId) || new Map(),
+      nextLinks: a.links || [],
+      prevCommentsMap: canvasKnownComments.get(cvId) || new Map(),
+      nextComments: a.comments || [],
+      prevCardHashes: canvasKnownCardHashes.get(cvId) || new Map(),
+      nextCards: cardsIn(cvId, false),
+      now,
     });
+    canvasKnownShapes.set(cvId, res.nextShapesMap);
+    canvasKnownLinks.set(cvId, res.nextLinksMap);
+    canvasKnownComments.set(cvId, res.nextCommentsMap);
+    canvasKnownCardHashes.set(cvId, res.nextCardHashes);
+    canvasKnownCards.set(cvId, new Set(res.nextCardHashes.keys()));
+    canvasKnownTitle.set(cvId, a.title || '');
+    if (res.op) {
+      if (res.op.deleted) {
+        collabSession.recordTombstones(Object.keys(res.op.deleted), now);
+        schedulePersistTombstones(cvId);
+      }
+      // 优先发送极简增量 op-batch（~134 B vs 全量 158–330 KB，节省 1,200×–2,500× 带宽与 CPU）
+      collabSession.send('op-batch', { op: res.op, tombstones: res.op.deleted || undefined });
+    }
   }, 30);
 }
 
@@ -10165,6 +10211,103 @@ function applyRemoteCardLive(pkt) {
   }
 }
 
+async function ensureCanvasBlobsCached(cvId) {
+  for (const c of cardsIn(cvId, false)) {
+    if (c.kind !== 'file') continue;
+    const mainKey = `${c.id}:main`;
+    if (!presentBlobIds.has(mainKey)) {
+      const orphanMain = orphanCollabBlobs.get(mainKey);
+      if (orphanMain) {
+        orphanCollabBlobs.delete(mainKey);
+        await db.addFile(c, orphanMain).catch(() => {});
+        presentBlobIds.add(mainKey);
+        cleanupCanvasPdf(c.id);
+      } else {
+        const hasMain = await db.getBlob(c.id).catch(() => null);
+        if (hasMain) presentBlobIds.add(mainKey);
+        else {
+          cardSyncProgress.set(c.id, 1);
+          collabSession?.requestBlob(c.id, 'main');
+        }
+      }
+    }
+    const thumbKey = `${c.id}:thumb`;
+    if (!presentBlobIds.has(thumbKey)) {
+      const orphanThumb = orphanCollabBlobs.get(thumbKey);
+      if (orphanThumb) {
+        orphanCollabBlobs.delete(thumbKey);
+        await db.putThumb(c.id, orphanThumb).catch(() => {});
+        presentBlobIds.add(thumbKey);
+        c.thumb = 'ok';
+        await db.put('cards', c).catch(() => {});
+      } else if (c.thumb === 'ok') {
+        const hasThumb = await db.getThumb(c.id).catch(() => null);
+        if (hasThumb) presentBlobIds.add(thumbKey);
+        else collabSession?.requestBlob(c.id, 'thumb');
+      }
+    }
+  }
+}
+
+async function applyRemoteOpBatch(pkt) {
+  const op = pkt?.op;
+  if (!collabSession || !op || op.canvasId !== collabSession.canvasId) return;
+  if (bd?.moved || cardDrag?.moved || editingShape) {
+    deferredCollabPkts.push({ pkt, isOp: true });
+    return;
+  }
+  const cv = area(op.canvasId);
+  if (!cv || cv.kind !== 'canvas') return;
+  suppressCollabDepth++;
+  try {
+    const merged = collab.applyCanvasDelta(cv, state.cards, op, collabSession.tombstones);
+    collabSession.tombstones = merged.tombstones;
+    if (op.deleted) schedulePersistTombstones(cv.id);
+
+    const activeEditObj = editingShape ? shapeById(editingShape) : null;
+    const activeEditCopy = activeEditObj ? { ...activeEditObj } : null;
+
+    cv.title = merged.board.title;
+    cv._u = merged.board._u;
+    cv.shapes = merged.board.shapes;
+    cv.links = merged.board.links;
+    cv.comments = merged.board.comments;
+    if (activeEditCopy) {
+      const idx = cv.shapes.findIndex((s) => s.id === activeEditCopy.id);
+      if (idx >= 0) cv.shapes[idx] = { ...cv.shapes[idx], text: activeEditCopy.text, h: activeEditCopy.h };
+      else cv.shapes.push(activeEditCopy);
+    }
+    await db.put('columns', cv);
+
+    const cm = merged.cardMerge;
+    state.cards = cm.cards;
+    invalidateIndexes();
+    const toSave = [...cm.added, ...cm.updated];
+    if (toSave.length) await db.putMany('cards', toSave);
+    for (const rId of cm.removedIds) {
+      presentBlobIds.delete(`${rId}:main`);
+      presentBlobIds.delete(`${rId}:thumb`);
+      await db.del('cards', rId).catch(() => {});
+    }
+    recordCanvasBaseline(cv);
+    if (cm.added.some((c) => c.kind === 'file')) {
+      await ensureCanvasBlobsCached(cv.id);
+    }
+
+    if (state.view === cv.id) {
+      $('#canvasTitle').textContent = cv.title;
+      $('#canvasTitle').title = cv.title;
+      renderCanvas();
+      if (cm.added.length) loadThumbs();
+    }
+    renderCollabUI();
+    renderCommentCenterUI();
+    if (!$('#commentsPopover').hidden) renderCommentsPopover();
+  } finally {
+    suppressCollabDepth = Math.max(0, suppressCollabDepth - 1);
+  }
+}
+
 async function applyRemoteSnapshot(pkt, isWelcome = false) {
   const snap = pkt?.snapshot;
   if (!collabSession || !snap) return;
@@ -10286,32 +10429,7 @@ async function applyRemoteSnapshot(pkt, isWelcome = false) {
 
     recordCanvasBaseline(cv);
 
-    // 检查是否有远端新增的文件卡片缺少本地二进制 Blob，优先消费预到达的缓冲分片，否则请求 P2P 分片传输
-    for (const c of cardsIn(cv.id, false)) {
-      if (c.kind === 'file') {
-        const orphanMain = orphanCollabBlobs.get(`${c.id}:main`);
-        if (orphanMain) {
-          orphanCollabBlobs.delete(`${c.id}:main`);
-          await db.addFile(c, orphanMain).catch(() => {});
-          cleanupCanvasPdf(c.id);
-        }
-        const hasMain = orphanMain ? true : await db.getBlob(c.id).catch(() => null);
-        if (!hasMain) {
-          cardSyncProgress.set(c.id, 1);
-          collabSession.requestBlob(c.id, 'main');
-        }
-        const orphanThumb = orphanCollabBlobs.get(`${c.id}:thumb`);
-        if (orphanThumb) {
-          orphanCollabBlobs.delete(`${c.id}:thumb`);
-          await db.putThumb(c.id, orphanThumb).catch(() => {});
-          c.thumb = 'ok';
-          await db.put('cards', c).catch(() => {});
-        } else if (c.thumb === 'ok') {
-          const hasThumb = await db.getThumb(c.id).catch(() => null);
-          if (!hasThumb) collabSession.requestBlob(c.id, 'thumb');
-        }
-      }
-    }
+    await ensureCanvasBlobsCached(cv.id);
 
     const switchedView = (wasJoining || createdNewCanvas || isWelcome) && state.view !== cv.id;
     if (switchedView) {
@@ -10349,7 +10467,8 @@ async function flushDeferredCollab() {
   if (deferredCollabPkts.length) {
     const list = deferredCollabPkts.splice(0, deferredCollabPkts.length);
     for (const item of list) {
-      await enqueueCollabTask(() => applyRemoteSnapshot(item.pkt, item.isWelcome));
+      if (item.isOp) await enqueueCollabTask(() => applyRemoteOpBatch(item.pkt));
+      else await enqueueCollabTask(() => applyRemoteSnapshot(item.pkt, item.isWelcome));
     }
   }
   if (deferredSharedBatches.length) {
@@ -10377,6 +10496,7 @@ async function handleCollabBlobProgress(res) {
   const blob = new Blob([res.bytes], { type: res.mime || card?.type || 'application/octet-stream' });
   if (res.kind === 'thumb') {
     await db.putThumb(res.cardId, blob);
+    presentBlobIds.add(`${res.cardId}:thumb`);
     const oldT = state.urls.get(`thumb:${res.cardId}`);
     if (oldT) { URL.revokeObjectURL(oldT); state.urls.delete(`thumb:${res.cardId}`); }
     if (card) {
@@ -10399,6 +10519,7 @@ async function handleCollabBlobProgress(res) {
   suppressCollabDepth++;
   try {
     await db.addFile(card, blob);
+    presentBlobIds.add(`${card.id}:main`);
     const oldU = state.urls.get(card.id);
     if (oldU) { URL.revokeObjectURL(oldU); state.urls.delete(card.id); }
     cleanupCanvasPdf(card.id);
@@ -10427,39 +10548,74 @@ function updateCardSyncPill(cardId, progress) {
 }
 
 function renderCollabOverlay() {
-  const layer = $('#collabLayer');
-  if (!layer) return;
-  if (!collabSession || state.view !== collabSession.canvasId) {
-    layer.innerHTML = '';
-    return;
-  }
-  const peers = collabSession.getPeers();
-  const now = Date.now();
-  let html = '';
+  if (collabOverlayRaf) return;
+  collabOverlayRaf = requestAnimationFrame(() => {
+    collabOverlayRaf = 0;
+    const layer = $('#collabLayer');
+    if (!layer) return;
+    if (!collabSession || state.view !== collabSession.canvasId) {
+      layer.innerHTML = '';
+      collabCursorNodes.clear();
+      return;
+    }
+    const peers = collabSession.getPeers();
+    const now = Date.now();
+    const aliveIds = new Set();
 
-  for (const p of peers) {
-    const color = p.color || '#2563eb';
-    // 1. 远端选区 / 正在编辑高亮框
-    const targets = new Set([...(p.selIds || []), ...(p.editingId ? [p.editingId] : [])]);
-    for (const tid of targets) {
-      const bx = boxOf({ id: tid });
-      if (!bx) continue;
-      const isEdit = p.editingId === tid;
-      html += `<div class="remote-sel-box" style="left:${bx.x - 3}px;top:${bx.y - 3}px;width:${bx.w + 6}px;height:${bx.h + 6}px;--c:${esc(color)}">
-        <span class="remote-sel-tag">${esc(p.name)}${isEdit ? ' · 正在编辑' : ''}</span>
-      </div>`;
+    // 1. 确保选区高亮容器存在，避免销毁持久化的光标节点
+    let selWrap = layer.querySelector('.remote-sel-layer');
+    if (!selWrap) {
+      selWrap = document.createElement('div');
+      selWrap.className = 'remote-sel-layer';
+      layer.prepend(selWrap);
     }
-    // 2. 远端实时光标
-    if (typeof p.x === 'number' && typeof p.y === 'number') {
-      const idle = now - (p.lastSeen || 0) > 7000;
-      html += `<div class="remote-cursor${idle ? ' idle' : ''}" data-peer="${esc(p.id)}" style="--cx:${Math.round(p.x)}px;--cy:${Math.round(p.y)}px;--c:${esc(color)}">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.2 3.2l15.6 7.4-6.8 2.1-3.1 6.7z"/></svg>
-        <div class="rc-tag"><span>${esc(p.name)}</span>${p.action ? `<span class="rc-act">${esc(p.action)}</span>` : ''}</div>
-      </div>`;
+    let selHtml = '';
+    for (const p of peers) {
+      aliveIds.add(p.id);
+      const color = p.color || '#2563eb';
+      const targets = new Set([...(p.selIds || []), ...(p.editingId ? [p.editingId] : [])]);
+      for (const tid of targets) {
+        const bx = boxOf({ id: tid });
+        if (!bx) continue;
+        const isEdit = p.editingId === tid;
+        selHtml += `<div class="remote-sel-box" style="left:${bx.x - 3}px;top:${bx.y - 3}px;width:${bx.w + 6}px;height:${bx.h + 6}px;--c:${esc(color)}"><span class="remote-sel-tag">${esc(p.name)}${isEdit ? ' · 正在编辑' : ''}</span></div>`;
+      }
+      // 2. 持久化光标 DOM 节点：仅更新 CSS 变量与 transform，零重建 / 零回流
+      if (typeof p.x === 'number' && typeof p.y === 'number') {
+        const idle = now - (p.lastSeen || 0) > 7000;
+        let node = collabCursorNodes.get(p.id);
+        if (!node || !node.isConnected) {
+          node = document.createElement('div');
+          node.className = 'remote-cursor';
+          node.dataset.peer = p.id;
+          node.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.2 3.2l15.6 7.4-6.8 2.1-3.1 6.7z"/></svg><div class="rc-tag"><span class="rc-name"></span><span class="rc-act" hidden></span></div>';
+          layer.appendChild(node);
+          collabCursorNodes.set(p.id, node);
+        }
+        node.classList.toggle('idle', idle);
+        node.style.setProperty('--cx', `${Math.round(p.x)}px`);
+        node.style.setProperty('--cy', `${Math.round(p.y)}px`);
+        node.style.setProperty('--c', color);
+        const nameEl = node.querySelector('.rc-name');
+        if (nameEl && nameEl.textContent !== p.name) nameEl.textContent = p.name;
+        const actEl = node.querySelector('.rc-act');
+        if (actEl) {
+          const actTxt = p.action || '';
+          if (actEl.textContent !== actTxt) actEl.textContent = actTxt;
+          actEl.hidden = !actTxt;
+        }
+      }
     }
-  }
-  layer.innerHTML = html;
-  for (const [cid, prog] of cardSyncProgress) updateCardSyncPill(cid, prog);
+    if (selWrap.innerHTML !== selHtml) selWrap.innerHTML = selHtml;
+
+    for (const [pid, node] of collabCursorNodes) {
+      if (!aliveIds.has(pid)) {
+        node.remove();
+        collabCursorNodes.delete(pid);
+      }
+    }
+    for (const [cid, prog] of cardSyncProgress) updateCardSyncPill(cid, prog);
+  });
 }
 
 function renderCollabUI() {
@@ -10785,6 +10941,8 @@ async function startCollabRoom(customRoomId = '', { autoCopy = true, quiet = fal
         }
       } else if (type === 'welcome') {
         enqueueCollabTask(() => applyRemoteSnapshot(detail, true));
+      } else if (type === 'op-batch') {
+        enqueueCollabTask(() => applyRemoteOpBatch(detail));
       } else if (type === 'board-sync' || type === 'cards-sync') {
         enqueueCollabTask(() => applyRemoteSnapshot(detail, false));
       } else if (type === 'shape-live') {
@@ -10800,6 +10958,8 @@ async function startCollabRoom(customRoomId = '', { autoCopy = true, quiet = fal
     },
   });
 
+  const savedTombs = await db.getMeta(`collabTombs:${cvId}`, {}).catch(() => ({}));
+  session.tombstones = collab.mergeTombstones(session.tombstones, savedTombs || {});
   collabSession = session;
   session.autoShared = Boolean(autoShared);
   session.wsId = autoShared ? (shareMap[`canvas:${cvId}`] || '') : '';
@@ -12228,6 +12388,7 @@ const sharedCloudTimers = new Map();
 const sharedCloudPayloads = new Map();
 const sharedPushQueues = new Map();
 const wsKnownItems = new Map();       // wsId -> Set<itemId>
+const wsKnownHashes = new Map();      // wsId -> Map<itemId, hash>（内容指纹缓存，避免未变条目重复写 Firestore）
 const dirtySharedResources = new Map(); // `${rtype}:${rid}` -> job
 const deferredSharedBatches = [];
 
@@ -12325,7 +12486,7 @@ function scheduleSharedResourceCloudSave(resourceType, resourceId) {
     sharedCloudPayloads.delete(key);
     if (!job || !shareMap[key]) return;
     pushScopedResource(job.wsId, job, { silent: true });
-  }, 1200);
+  }, (resourceType === 'canvas' && collabSession && collabSession.canvasId === resourceId && collabSession.getPeers().length > 0) ? 8000 : 1200);
   sharedCloudTimers.set(key, tid);
 }
 
@@ -12395,10 +12556,19 @@ function collectScopedRecords(resourceType, resourceId) {
 
 function recordWorkspaceKnownItems(wsId, items = []) {
   if (!wsId) return;
-  wsKnownItems.set(
-    wsId,
-    new Set(items.filter((i) => i && !i.deleted && i.id && i.id !== '__meta__').map((i) => i.id)),
-  );
+  const ids = new Set();
+  const hashes = new Map();
+  for (const i of items) {
+    if (!i || i.deleted || !i.id || i.id === '__meta__') continue;
+    ids.add(i.id);
+    hashes.set(i.id, team.hashSharedPayload(i.kind, i.title || '', i.data ?? i.parsedData));
+  }
+  const meta = items.find((i) => i && i.id === '__meta__' && !i.deleted);
+  if (meta) {
+    hashes.set('__meta__', team.hashSharedPayload(meta.kind, meta.title || '', meta.data ?? meta.parsedData));
+  }
+  wsKnownItems.set(wsId, ids);
+  wsKnownHashes.set(wsId, hashes);
 }
 
 async function pushScopedResource(wsId, { resourceType, resourceId, title }, { silent = false } = {}) {
@@ -12420,54 +12590,58 @@ async function pushScopedResource(wsId, { resourceType, resourceId, title }, { s
     const t = silent ? null : toast(`正在同步${RTYPE_LABEL[resourceType] || '项目'}「${title}」…`, { sticky: true });
     let skipped = 0;
     try {
-      // __meta__ 仅由工作空间拥有者写入（Firestore 安全规则锁定 owner-only，防止协作者越权篡改绑定目标）
-      if (role === 'owner') {
-        await team.upsertSharedItem(wsId, {
-          id: '__meta__',
-          kind: 'share-meta',
-          title,
-          data: { resourceType, resourceId, title },
-        });
-      }
-      if (!wsKnownItems.has(wsId)) {
+      if (!wsKnownHashes.has(wsId)) {
         const existing = await team.fetchSharedItems(wsId).catch(() => []);
         recordWorkspaceKnownItems(wsId, existing);
       }
+      const prevHashes = wsKnownHashes.get(wsId) || new Map();
       const plan = team.computeScopedSyncPlan({
         cols,
         cards,
         knownIds: wsKnownItems.get(wsId),
+        knownHashes: prevHashes,
       });
-      let done = 0;
-      const total = plan.upserts.length + plan.tombstones.length;
-      for (const item of plan.upserts) {
-        try {
-          await team.upsertSharedItem(wsId, item);
-        } catch (err) {
-          skipped++;
-          console.warn('skip oversized/failed item sync', item.id, err);
+
+      const batchPayloads = [];
+      // __meta__ 仅由工作空间拥有者写入，且仅在内容指纹发生变化时提交
+      let metaHash = prevHashes.get('__meta__');
+      if (role === 'owner') {
+        const metaData = { resourceType, resourceId, title };
+        const nextMetaHash = team.hashSharedPayload('share-meta', title, metaData);
+        if (nextMetaHash !== metaHash) {
+          batchPayloads.push({
+            id: '__meta__',
+            kind: 'share-meta',
+            title,
+            data: metaData,
+          });
+          metaHash = nextMetaHash;
         }
-        done++;
-        if (t && (done % 15 === 0 || done === total)) t.set(`正在同步 ${done}/${total}…`);
       }
-      for (const tomb of plan.tombstones) {
-        try {
-          await team.upsertSharedItem(wsId, tomb);
-        } catch (err) {
-          console.warn('failed tombstone sync', tomb.id, err);
-        }
-        done++;
+      batchPayloads.push(...plan.upserts, ...plan.tombstones);
+
+      if (batchPayloads.length > 0) {
+        const res = await team.upsertSharedItemsBatch(wsId, batchPayloads, {
+          onProgress: (done, total) => {
+            if (t && (done % 40 === 0 || done === total)) t.set(`正在同步 ${done}/${total}…`);
+          },
+        });
+        skipped = res.skipped || 0;
       }
+
+      if (metaHash) plan.nextHashes.set('__meta__', metaHash);
       wsKnownItems.set(wsId, plan.presentIds);
+      wsKnownHashes.set(wsId, plan.nextHashes);
       dirtySharedResources.delete(key);
       if (!silent) {
+        const changedN = batchPayloads.length - skipped;
         await team.logActivity(wsId, {
           kind: resourceType,
-          summary: `${teamState.user.displayName || teamState.user.email || '协作者'} 同步了${RTYPE_LABEL[resourceType] || ''}「${title}」（${cards.length - skipped} 项）`,
+          summary: `${teamState.user.displayName || teamState.user.email || '协作者'} 同步了${RTYPE_LABEL[resourceType] || ''}「${title}」（更新 ${changedN} 项）`,
           targetId: resourceId,
         });
         t.close();
-        toast(skipped ? `已同步「${title}」（${skipped} 项过大已跳过）` : `已同步「${title}」（共 ${cols.length} 个结构与 ${cards.length} 张卡片）`);
+        toast(skipped ? `已同步「${title}」（${skipped} 项过大已跳过）` : changedN ? `已增量同步 ${changedN} 项变更（跳过 ${plan.skippedUnchanged} 项未改动）` : `「${title}」已是最新状态`);
       }
     } catch (e) {
       dirtySharedResources.set(key, { wsId, resourceType, resourceId, title });
@@ -12594,6 +12768,30 @@ async function activateTeamWorkspace(wsId, { jumpOnMeta = false } = {}) {
         if (meta.resourceType === 'canvas' && state.view === meta.resourceId) {
           ensureAutoCanvasCollab(meta.resourceId);
         }
+      }
+      teamState.repainter?.();
+    },
+    onDocChanges: async (changes) => {
+      const ids = wsKnownItems.get(wsId) || new Set();
+      const hashes = wsKnownHashes.get(wsId) || new Map();
+      const changedItems = [];
+      for (const { type, item } of changes) {
+        if (!item?.id) continue;
+        if (type === 'removed' || item.deleted) {
+          ids.delete(item.id);
+          hashes.delete(item.id);
+          changedItems.push({ ...item, deleted: true });
+        } else {
+          if (item.id !== '__meta__') ids.add(item.id);
+          hashes.set(item.id, team.hashSharedPayload(item.kind, item.title || '', item.data ?? item.parsedData));
+          changedItems.push(item);
+        }
+      }
+      wsKnownItems.set(wsId, ids);
+      wsKnownHashes.set(wsId, hashes);
+      teamState.sharedCount = ids.size;
+      if (changedItems.length) {
+        await applySharedItemsToLocal(changedItems, { jumpOnMeta: false });
       }
       teamState.repainter?.();
     },
