@@ -200,8 +200,8 @@ function defaultTarget() {
   if (isCanvas(state.view)) return state.view;
   if (openFolder()) return openFolder();
   if (state.view === WORKS && area(state.work)?.kind === 'work') return state.work;
-  if (state.view === STORE) return (area(state.shelf)?.kind === 'shelf' ? state.shelf : null) || areasOf('shelf')[0]?.id || columns()[0]?.id;
-  return columns()[0]?.id || fallbackZone();
+  if (state.view === STORE) return (area(state.shelf)?.kind === 'shelf' ? state.shelf : null) || areasOf('shelf')[0]?.id || boardColumns()[0]?.id || columns()[0]?.id;
+  return boardColumns()[0]?.id || columns()[0]?.id || fallbackZone();
 }
 
 async function load() {
@@ -957,12 +957,120 @@ const currentBoardId = () => {
 };
 const boardColumns = (bid = currentBoardId()) => columns().filter((c) => (c.boardId || 'default-board') === bid);
 
+async function ensureBoardRecord(bid = currentBoardId()) {
+  let b = area(bid);
+  if (b && b.kind === 'board') return b;
+  b = boards().find((x) => x.id === bid) || null;
+  if (b) return b;
+  b = { id: bid || 'default-board', kind: 'board', title: '主看板', order: 0, updatedAt: Date.now() };
+  await saveArea(b);
+  state.areas.push(b);
+  invalidateIndexes();
+  return b;
+}
+
+async function renameBoard(bid) {
+  if (!guardWritable('board', bid)) return;
+  const b = await ensureBoardRecord(bid);
+  const title = await prompt({ title: '重命名看板', value: b.title, placeholder: '输入看板名称', ok: '保存' });
+  if (!title || title === b.title) return;
+  b.title = title;
+  b.updatedAt = Date.now();
+  await saveArea(b);
+  const wsId = shareMap[`board:${b.id}`];
+  if (wsId && getSharedRole('board', b.id) === 'owner') {
+    team.updateWorkspaceMeta(wsId, { name: title }).catch(() => {});
+    scheduleSharedResourceCloudSave('board', b.id);
+  }
+  await changed();
+}
+
+async function deleteBoard(bid) {
+  const list = boards();
+  if (list.length <= 1) return toast('至少保留一个看板', { error: true });
+  if (!guardWritable('board', bid)) return;
+  const b = list.find((x) => x.id === bid);
+  if (!b) return;
+  const cols = boardColumns(b.id);
+  const colIdSet = new Set(cols.map((c) => c.id));
+  const cards = state.cards.filter((c) => c && c.columnId !== TRASH && colIdSet.has(c.columnId));
+  const ok = await confirmBox({
+    title: `删除看板「${b.title}」？`,
+    body: cards.length
+      ? `该看板下的 ${cols.length} 列及 ${cards.length} 张卡片将移到「回收站」，可随时恢复或撤销。`
+      : `该看板下的 ${cols.length} 个空列将一并移除。`,
+    ok: '删除看板',
+    danger: true,
+  });
+  if (!ok) return;
+
+  const colSnap = cols.map((c) => ({ ...c }));
+  const cardSnap = cards.map((c) => ({ c, prevColumnId: c.prevColumnId, columnId: c.columnId, order: c.order, trashedAt: c.trashedAt }));
+  const now = Date.now();
+  for (const c of cards) {
+    c.prevColumnId = c.columnId;
+    c.columnId = TRASH;
+    c.trashedAt = now;
+    c.updatedAt = now;
+    state.selected.delete(c.id);
+  }
+  if (cards.length) await db.putMany('cards', cards);
+  for (const col of cols) await db.del('columns', col.id);
+  await db.del('columns', b.id);
+  const removeIds = new Set([b.id, ...colIdSet]);
+  state.areas = state.areas.filter((x) => !removeIds.has(x.id));
+  invalidateIndexes();
+  if (state.boardId === b.id) {
+    const nextB = boards()[0]?.id || 'default-board';
+    state.boardId = nextB;
+    ls.set('activeBoard', nextB);
+  }
+  await changed();
+  toast(`已删除看板「${b.title}」${cards.length ? `，${cards.length} 张卡片已移到回收站` : ''}`, {
+    action: '撤销',
+    onAction: async () => {
+      await db.putMany('columns', [b, ...colSnap]);
+      state.areas.push(b, ...colSnap);
+      if (cardSnap.length) {
+        for (const s of cardSnap) {
+          s.c.columnId = s.columnId;
+          s.c.prevColumnId = s.prevColumnId;
+          s.c.order = s.order;
+          if (s.trashedAt) s.c.trashedAt = s.trashedAt;
+          else delete s.c.trashedAt;
+          s.c.updatedAt = Date.now();
+        }
+        await db.putMany('cards', cardSnap.map((s) => s.c));
+      }
+      state.boardId = b.id;
+      ls.set('activeBoard', b.id);
+      await changed();
+    },
+  });
+}
+
+function boardMenu(anchor, bid) {
+  const list = boards();
+  const b = list.find((x) => x.id === bid) || { id: bid, kind: 'board', title: '主看板', order: 0 };
+  const idx = list.findIndex((x) => x.id === b.id);
+  const items = [
+    { text: '重命名看板…', run: () => renameBoard(b.id) },
+    { text: '共享此看板…', run: () => openResourceShareModal({ resourceType: 'board', resourceId: b.id, title: b.title }) },
+  ];
+  if (idx > 0) items.push({ text: '前移', run: () => moveArea(b, -1) });
+  if (idx >= 0 && idx < list.length - 1) items.push({ text: '后移', run: () => moveArea(b, 1) });
+  if (list.length > 1) {
+    items.push('-', { text: '删除看板', danger: true, run: () => deleteBoard(b.id) });
+  }
+  openMenu(anchor, items);
+}
+
 async function createBoardPrompt() {
   const title = await prompt({ title: '新建项目看板', placeholder: '例如：A公司项目、Q1 交付…', ok: '创建' });
   if (!title) return;
   const list = boards();
-  const b = { id: uid(), kind: 'board', title, order: list.length ? list[list.length - 1].order + 1024 : 0 };
-  const cols = ['待办', '进行中', '已完成'].map((ct, i) => ({ id: uid(), kind: 'column', boardId: b.id, title: ct, order: i * 1024 }));
+  const b = { id: uid(), kind: 'board', title, order: list.length ? list[list.length - 1].order + 1024 : 0, updatedAt: Date.now() };
+  const cols = ['待办', '进行中', '已完成'].map((ct, i) => ({ id: uid(), kind: 'column', boardId: b.id, title: ct, order: i * 1024, updatedAt: Date.now() }));
   await db.putMany('columns', [b, ...cols]);
   state.areas.push(b, ...cols);
   invalidateIndexes();
@@ -975,7 +1083,9 @@ async function createBoardPrompt() {
 function renderBoard() {
   const board = $('#board');
   const bid = currentBoardId();
-  const curBoard = boards().find((b) => b.id === bid) || { id: bid, title: '主看板' };
+  const list = boards();
+  const renderList = list.length ? list : [{ id: bid, kind: 'board', title: '主看板', order: 0 }];
+  const curBoard = renderList.find((b) => b.id === bid) || { id: bid, title: '主看板' };
   const cols = boardColumns(bid);
   const oldRow = $('.board-cols-row', board);
   const scroll = oldRow ? oldRow.scrollLeft : 0;
@@ -983,7 +1093,7 @@ function renderBoard() {
   const tabsHTML = `
     <div class="board-tabs-bar" role="toolbar" aria-label="项目看板切换">
       <div class="board-tabs-list">
-        ${boards().map((b) => `<button type="button" class="board-tab${b.id === bid ? ' on' : ''}" data-action="switch-board" data-bid="${esc(b.id)}">${esc(b.title)}</button>`).join('')}
+        ${renderList.map((b) => `<div class="board-tab${b.id === bid ? ' on' : ''}" data-bid="${esc(b.id)}"><button type="button" class="board-tab-main" data-action="switch-board" data-bid="${esc(b.id)}" title="点击切换看板 · 双击或右键重命名">${esc(b.title)}</button><button type="button" class="board-tab-more" data-action="board-menu" data-bid="${esc(b.id)}" aria-label="管理看板 ${esc(b.title)}" aria-haspopup="menu" title="重命名、排序或删除看板">${DOTS}</button></div>`).join('')}
         <button type="button" class="board-tab-add" data-action="new-board" title="新建独立项目看板"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>新建看板</button>
       </div>
       <button type="button" class="btn primary-soft board-share-btn" data-action="share-resource" data-rtype="board" data-rid="${esc(bid)}" title="单独共享「${esc(curBoard.title)}」（对方看不到其他看板或文件）">
@@ -6839,7 +6949,7 @@ async function editNote(card) {
 }
 
 // ---------- 区域（列 / 功能区 / 画布）操作 ----------
-const KIND_LABEL = { column: '列', zone: '功能区', canvas: '画布', folder: '项目文件夹', work: '作品', shelf: '云仓库文件夹' };
+const KIND_LABEL = { board: '看板', column: '列', zone: '功能区', canvas: '画布', folder: '项目文件夹', work: '作品', shelf: '云仓库文件夹' };
 async function addArea(kind) {
   const title = await prompt({ title: `新建${KIND_LABEL[kind]}`, placeholder: kind === 'zone' ? '例如：灵感、参考图…' : kind === 'canvas' ? '例如：项目脑图' : kind === 'folder' ? '例如：物理宣传册' : '例如：资料、待审阅…', ok: '创建' });
   if (!title) return;
@@ -6872,7 +6982,8 @@ async function moveArea(a, dir) {
 }
 async function deleteArea(a) {
   const kind = kindOf(a);
-  if (kind !== 'folder' && kind !== 'work' && areasOf(kind).length <= 1) return toast(`至少保留一个${KIND_LABEL[kind]}`, { error: true });
+  if (kind === 'column' && boardColumns(a.boardId || 'default-board').length <= 1) return toast('当前看板至少保留一列', { error: true });
+  if (kind !== 'folder' && kind !== 'work' && kind !== 'column' && areasOf(kind).length <= 1) return toast(`至少保留一个${KIND_LABEL[kind]}`, { error: true });
   const cards = cardsIn(a.id, false);
   const nextZone = zones().find((z) => z.id !== a.id)?.id || TRASH;
   const kids = kind === 'folder' ? childFolders(a.id) : [];
@@ -9308,8 +9419,13 @@ document.addEventListener('click', async (e) => {
     case 'new-board': return createBoardPrompt();
     case 'switch-board': {
       const bid = btn.dataset.bid;
-      if (bid) { state.boardId = bid; ls.set('activeBoard', bid); renderBoard(); }
+      if (bid && bid !== state.boardId) { state.boardId = bid; ls.set('activeBoard', bid); renderBoard(); }
       return;
+    }
+    case 'board-menu': {
+      const bid = btn.dataset.bid;
+      if (!bid) return;
+      return menuAnchor === btn ? closeMenu() : boardMenu(btn, bid);
     }
     case 'share-resource': {
       const rtype = btn.dataset.rtype;
@@ -9502,7 +9618,20 @@ $('#themeBtn')?.addEventListener('contextmenu', (e) => {
 darkMQ.addEventListener?.('change', () => { if (themePref() === 'auto') applyTheme('auto'); });
 applyTheme(themePref());
 
+$('#board').addEventListener('dblclick', (e) => {
+  const bt = e.target.closest('.board-tab[data-bid]');
+  if (bt && !e.target.closest('.board-tab-more')) {
+    e.preventDefault();
+    renameBoard(bt.dataset.bid);
+  }
+});
+
 document.addEventListener('contextmenu', (e) => {
+  const bt = e.target.closest?.('.board-tab[data-bid]');
+  if (bt) {
+    e.preventDefault();
+    return boardMenu({ x: e.clientX, y: e.clientY }, bt.dataset.bid);
+  }
   const cardEl = e.target.closest('.card');
   if (cardEl) {
     e.preventDefault();
