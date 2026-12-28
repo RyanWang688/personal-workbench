@@ -236,9 +236,41 @@ async function changed() {
 async function saveCard(card) {
   card.updatedAt = Date.now();
   await db.put('cards', card);
+  upsertCardIndex(card);
   if (!isCollabSuppressed()) {
     scheduleCollabSync();
     scheduleActiveSharedCloudSave();
+  }
+}
+
+/** O(1) 单卡索引增量更新（避免每次 saveCard 都对数千张卡片做 O(N log N) 全量重排） */
+function upsertCardIndex(card) {
+  if (!card?.id || indexesDirty) return;
+  const prev = cardById.get(card.id);
+  cardById.set(card.id, card);
+  if (prev && prev.columnId !== card.columnId) {
+    const oldArr = cardsByCol.get(prev.columnId);
+    if (oldArr) {
+      const idx = oldArr.indexOf(prev);
+      if (idx >= 0) oldArr.splice(idx, 1);
+    }
+  }
+  let arr = cardsByCol.get(card.columnId);
+  if (!arr) {
+    arr = [card];
+    cardsByCol.set(card.columnId, arr);
+    return;
+  }
+  const existingIdx = arr.findIndex((c) => c.id === card.id);
+  if (existingIdx >= 0) arr[existingIdx] = card;
+  else arr.push(card);
+  if (card.columnId === TRASH) arr.sort((a, b) => (b.trashedAt || 0) - (a.trashedAt || 0));
+  else if (arr.length > 1) {
+    const i = arr.indexOf(card);
+    const prevOrd = i > 0 ? (arr[i - 1].order || 0) : -Infinity;
+    const nextOrd = i < arr.length - 1 ? (arr[i + 1].order || 0) : Infinity;
+    const curOrd = card.order || 0;
+    if (curOrd < prevOrd || curOrd > nextOrd) arr.sort(byOrder);
   }
 }
 async function saveArea(a) {
@@ -3191,21 +3223,44 @@ function canvasBgMenu(anchor) {
   const cur = canvasBg();
   openMenu(anchor, [{ label: '画布背景' }, ...Object.entries(CANVAS_BGS).map(([k, n]) => ({ text: n, checked: cur === k, run: () => setCanvasBg(k) }))]);
 }
+let camRaf = 0;
+let zoomLinkTimer = 0;
+let zoomIdleTimer = 0;
 function applyCam() {
   const c = cam();
   const dpr = window.devicePixelRatio || 1;
   const tx = Math.round(c.x * dpr) / dpr;
   const ty = Math.round(c.y * dpr) / dpr;
   const world = $('#world');
-  world.style.transform = `translate(${tx}px, ${ty}px) scale(${+c.z.toFixed(6)})`;
+  world.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${+c.z.toFixed(6)})`;
   const vp = $('#viewport');
   applyCanvasBg(vp, c);
   $('#zoomLabel').textContent = `${Math.round(c.z * 100)}%`;
-  world.style.setProperty('--iz', (1 / c.z).toFixed(4)); // 选框、手柄不随缩放变粗变细
-  positionFmt();
-  positionCommentPop();
+  const nextIz = (1 / c.z).toFixed(4);
+  if (world._lastIz !== nextIz) {
+    world._lastIz = nextIz;
+    world.style.setProperty('--iz', nextIz); // 选框、手柄不随缩放变粗变细
+  }
+  if (!state.bsel) { /* 无选中对象时跳过格式条 getBoundingClientRect */ }
+  else positionFmt();
+  if (openCommentId) positionCommentPop();
   scheduleCanvasPdfSharpen();
-  if (c.z !== applyCam.linkZ) { applyCam.linkZ = c.z; if ($('#links')) drawLinks(); } // 缩放变了：重画箭头头部大小
+  if (c.z !== applyCam.linkZ) {
+    applyCam.linkZ = c.z;
+    const cv = $('#canvasView');
+    if (cv) cv.classList.add('is-zooming');
+    if (zoomIdleTimer) clearTimeout(zoomIdleTimer);
+    zoomIdleTimer = setTimeout(() => {
+      zoomIdleTimer = 0;
+      $('#canvasView')?.classList.remove('is-zooming');
+    }, 120);
+    // 连续缩放期间延后重建 SVG 箭头头部，保持 60–120 FPS 纯 GPU 合成
+    if (zoomLinkTimer) clearTimeout(zoomLinkTimer);
+    zoomLinkTimer = setTimeout(() => {
+      zoomLinkTimer = 0;
+      if ($('#links')) drawLinks();
+    }, 100);
+  }
 }
 function renderCanvas() {
   const list = cardsIn(state.view, false);
@@ -4064,11 +4119,13 @@ function ensureContrast(c, bg, min = 3) {
   return to;
 }
 let contrastCanvasBg = null;
+const contrastCache = new Map();
 function autoContrast() {
   const b = boardOf();
   if (!b) return;
   const base = canvasBgRGB();
   contrastCanvasBg = base;
+  const baseKey = base.join(',');
   const zOf = (s) => (isFrame(s) ? -1e6 + (Number.isFinite(s.z) ? s.z : 0) : (Number.isFinite(s.z) ? s.z : 1));
   // 每个形状自身的「底色」（不透明的有色形状直接用填充色；画框是淡淡的一层，按 24% 混到画布色上）
   const own = (s) => {
@@ -4082,6 +4139,7 @@ function autoContrast() {
     if (isSticker(s) || isWidget(s)) continue;
     const el = shEl(s.id);
     if (!el) continue;
+    const hasFill = Boolean(shColor(s));
     let bg = isFrame(s) ? null : own(s);
     if (!bg) {
       // 画框标题在框外面，压在画布上；其他没有填充的形状找它中心点下面最上层的有色形状
@@ -4089,11 +4147,19 @@ function autoContrast() {
       const under = isFrame(s) ? null : filled.find((u) => u !== s && zOf(u) < zOf(s) && cx >= u.x && cx <= u.x + u.w && cy >= u.y && cy <= u.y + u.h);
       bg = under ? own(under) : base;
     }
+    const cKey = `${baseKey}|${bg.join(',')}|${hasFill ? 1 : 0}`;
+    if (contrastCache.get(el) === cKey && el.style.getPropertyValue('--tc')) continue;
+    contrastCache.set(el, cKey);
     const tc = readableOn(bg);
-    el.style.setProperty('--tc', rgbStr(tc));
+    const tcStr = rgbStr(tc);
+    if (el.style.getPropertyValue('--tc') !== tcStr) el.style.setProperty('--tc', tcStr);
     // 没有填充的形状：边框也按底色取一个看得清的中间灰
-    if (!shColor(s)) el.style.setProperty('--sd-auto', rgbStr(mixRGB(tc, bg, 0.45)));
-    else el.style.removeProperty('--sd-auto');
+    if (!hasFill) {
+      const sdStr = rgbStr(mixRGB(tc, bg, 0.45));
+      if (el.style.getPropertyValue('--sd-auto') !== sdStr) el.style.setProperty('--sd-auto', sdStr);
+    } else if (el.style.getPropertyValue('--sd-auto')) {
+      el.style.removeProperty('--sd-auto');
+    }
   }
 }
 // 切换深色 / 浅色主题时重新计算（画布底色变了）
@@ -4774,30 +4840,49 @@ function startEdit(id, opts = {}) {
 // 便签：字多了自动缩小字号（不改便签大小）；其他形状：字多了自动长高
 // 文字放不下时自动缩小字号（设置的字号是上限，最小 10px），按各形状实际的内边距算可用高度；
 // 便签、矩形、圆形、菱形都适用，文字框会自己长高、画框的标题在框外，所以不需要
+const stickyFitCache = new Map();
 function fitSticky(s, el) {
   const tx = el?.querySelector('.sh-tx');
   if (!tx || s.t === 'text' || s.t === 'frame' || isWidget(s)) return;
   let fs = s.fs || SH_DEF[s.t]?.fs || 16;
+  const isEditing = el.classList.contains('editing');
+  if (!s.text && !isEditing) {
+    el.style.setProperty('--fs', `${fs}px`);
+    return;
+  }
+  const cacheKey = isEditing ? '' : `${s.t}|${Math.round(s.w)}|${Math.round(s.h)}|${fs}|${s.b ? 1 : 0}|${s.text || ''}`;
+  if (cacheKey && stickyFitCache.has(cacheKey)) {
+    const cachedFs = stickyFitCache.get(cacheKey);
+    const fsStr = `${cachedFs}px`;
+    if (el.style.getPropertyValue('--fs') !== fsStr) el.style.setProperty('--fs', fsStr);
+    return;
+  }
   el.style.setProperty('--fs', `${fs}px`);
-  if (!s.text && !el.classList.contains('editing')) return;
   const cs = getComputedStyle(el);
   const avail = el.clientHeight - parseFloat(cs.paddingTop || 0) - parseFloat(cs.paddingBottom || 0);
   const availW = el.clientWidth - parseFloat(cs.paddingLeft || 0) - parseFloat(cs.paddingRight || 0);
   const over = () => tx.scrollHeight > avail + 1 || tx.scrollWidth > availW + 1;
-  if (!over()) return;
-  // 像 Miro 一样：二分查找能完整放下全部文字的最大字号，没有最小字号限制，保证内容全部可见
-  let lo = 1, hi = fs;
-  for (let i = 0; i < 10 && hi - lo > 0.1; i++) {
-    const mid = (lo + hi) / 2;
-    el.style.setProperty('--fs', `${mid}px`);
-    if (over()) hi = mid; else lo = mid;
+  let finalFs = fs;
+  if (over()) {
+    // 像 Miro 一样：二分查找能完整放下全部文字的最大字号，没有最小字号限制，保证内容全部可见
+    let lo = 1, hi = fs;
+    for (let i = 0; i < 10 && hi - lo > 0.1; i++) {
+      const mid = (lo + hi) / 2;
+      el.style.setProperty('--fs', `${mid}px`);
+      if (over()) hi = mid; else lo = mid;
+    }
+    finalFs = Math.floor(lo * 10) / 10;
+    el.style.setProperty('--fs', `${finalFs}px`);
   }
-  el.style.setProperty('--fs', `${Math.floor(lo * 10) / 10}px`);
+  if (cacheKey) {
+    if (stickyFitCache.size > 2000) stickyFitCache.clear();
+    stickyFitCache.set(cacheKey, finalFs);
+  }
 }
 const fitAllShapeText = () => { for (const s of boardOf()?.shapes || []) if (s.text && s.t !== 'text' && s.t !== 'frame' && !isSticker(s) && !isWidget(s)) fitSticky(s, shEl(s.id)); };
-// 网页字体加载完成后字宽会变，重新量一次，避免文字溢出
-document.fonts?.ready?.then(() => { if (isCanvas(state.view)) fitAllShapeText(); });
-document.fonts?.addEventListener?.('loadingdone', () => { if (isCanvas(state.view)) fitAllShapeText(); });
+// 网页字体加载完成后字宽会变，清空缓存并重新量一次，避免文字溢出
+document.fonts?.ready?.then(() => { stickyFitCache.clear(); if (isCanvas(state.view)) fitAllShapeText(); });
+document.fonts?.addEventListener?.('loadingdone', () => { stickyFitCache.clear(); if (isCanvas(state.view)) fitAllShapeText(); });
 function fitShapeText(s, el) {
   if (isWidget(s)) return;
   if (s.t !== 'text') { fitSticky(s, el); return; } // 便签和各种形状：大小不变，字自动缩小

@@ -1141,7 +1141,13 @@ body.board-dragging .comment-pin { transition: none; }
 .viewport[data-bg="none"] { background-image: none; }
 .viewport.panning { cursor: grabbing; }
 .viewport.drop-active { box-shadow: inset 0 0 0 2px var(--accent); }
-.world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.world { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
+.canvas-view.is-zooming .shape,
+.canvas-view.is-zooming .card.on-canvas { will-change: transform; }
+.canvas-view.is-zooming .canvas-workspace-head,
+.canvas-view.is-zooming .canvas-palette,
+.canvas-view.is-zooming .canvas-tools,
+.canvas-view.is-zooming .fmt-bar { backdrop-filter: none; -webkit-backdrop-filter: none; }
 .card.on-canvas { position: absolute; width: 232px; cursor: grab; touch-action: none; }
 .card.on-canvas:not(.has-img) { padding-right: 92px; }
 .card.on-canvas .meta { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1287,7 +1293,8 @@ body.board-dragging .comment-pin { transition: none; }
 body.board-dragging, body.board-dragging * { user-select: none; }
 
 .shape { position: absolute; display: flex; align-items: center; justify-content: center; box-sizing: border-box; padding: var(--spad, 14px 16px); cursor: move; touch-action: none;
-  color: var(--tc); font-size: var(--fs); line-height: 1.35; }
+  color: var(--tc); font-size: var(--fs); line-height: 1.35; contain: layout style; }
+.shape.editing, .shape.st-frame, .shape.picked { contain: none; }
 .sh-bg { position: absolute; inset: 0; background: var(--sb); border: 1.5px solid var(--sd); border-radius: 4px; pointer-events: none; }
 svg.sh-bg { width: 100%; height: 100%; background: none; border: 0; overflow: visible; }
 svg.sh-bg polygon, svg.sh-bg path { fill: var(--sb); stroke: var(--sd); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
