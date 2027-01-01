@@ -2817,12 +2817,12 @@ body.share-open { overflow: hidden; }
 .wg-resize { display: none; position: absolute; z-index: 5; touch-action: none; }
 .viewport[data-tool="select"] .st-table.picked:not(.locked):not(.editing) .wg-resize { display: block; }
 .wg-resize[data-table-resize="col"] {
-  top: 0; right: 1px; bottom: 0; width: min(35%, calc(8px * var(--iz, 1))); cursor: col-resize;
+  top: 0; right: 0; bottom: 0; width: min(35%, calc(8px * var(--iz, 1))); cursor: col-resize;
 }
 .wg-resize[data-table-resize="row"] {
-  bottom: 1px; left: 3px; right: 35%; height: min(45%, calc(8px * var(--iz, 1))); cursor: row-resize;
+  bottom: 0; left: 0; right: min(35%, calc(8px * var(--iz, 1))); height: min(45%, calc(8px * var(--iz, 1))); cursor: row-resize;
 }
-.wg-resize::after { content: ''; position: absolute; background: var(--accent); opacity: .45; }
+.wg-resize::after { content: ''; position: absolute; background: var(--accent); opacity: 0; pointer-events: none; }
 .wg-resize[data-table-resize="col"]::after { top: 22%; bottom: 22%; right: 0; width: calc(1px * var(--iz, 1)); }
 .wg-resize[data-table-resize="row"]::after { left: 0; right: 0; bottom: 0; height: calc(1px * var(--iz, 1)); }
 .wg-resize:hover::after { opacity: 1; }

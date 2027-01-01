@@ -3996,7 +3996,7 @@ function widgetInnerHTML(s) {
     }).join('');
     const ths = headers.map((h, ci) => {
       const al = aligns[ci] === 'center' || aligns[ci] === 'right' ? aligns[ci] : 'left';
-      return `<th data-cell="h:${ci}" style="text-align:${al}"><span class="wg-cell-text">${esc(h)}</span>${resize('col', ci)}${ci === 0 ? resize('row', 0) : ''}</th>`;
+      return `<th data-cell="h:${ci}" style="text-align:${al}"><span class="wg-cell-text">${esc(h)}</span>${resize('col', ci)}${resize('row', 0)}</th>`;
     }).join('');
     const rowHeight = (n) => {
       const height = dimension(d.rowHeights?.[n]);
@@ -4004,7 +4004,7 @@ function widgetInnerHTML(s) {
     };
     const trs = (d.rows || []).map((row, ri) => `<tr${rowHeight(ri + 1)}>${headers.map((_, ci) => {
       const al = aligns[ci] === 'center' || aligns[ci] === 'right' ? aligns[ci] : 'left';
-      return `<td data-cell="${ri}:${ci}" style="text-align:${al}"><span class="wg-cell-text">${esc(row?.[ci] ?? '')}</span>${ci === 0 ? resize('row', ri + 1) : ''}</td>`;
+      return `<td data-cell="${ri}:${ci}" style="text-align:${al}"><span class="wg-cell-text">${esc(row?.[ci] ?? '')}</span>${resize('col', ci)}${resize('row', ri + 1)}</td>`;
     }).join('')}</tr>`).join('');
     return `<div class="wg-card wg-table"><table${d.colWidths?.length ? ' class="sized-cols"' : ''}><colgroup>${cols}</colgroup><thead><tr${rowHeight(0)}>${ths}</tr></thead><tbody>${trs}</tbody></table></div>`;
   }
