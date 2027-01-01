@@ -2811,12 +2811,27 @@ body.share-open { overflow: hidden; }
 /* 表格 */
 .wg-table { padding: 0; overflow-x: auto; }
 .wg-table table { width: 100%; border-collapse: collapse; font-size: 13.5px; line-height: 1.5; }
+.wg-table table.sized-cols { table-layout: fixed; }
+.wg-table th, .wg-table td { position: relative; overflow-wrap: anywhere; }
+.wg-cell-text { display: block; }
+.wg-resize { display: none; position: absolute; z-index: 5; touch-action: none; }
+.viewport[data-tool="select"] .st-table.picked:not(.locked):not(.editing) .wg-resize { display: block; }
+.wg-resize[data-table-resize="col"] {
+  top: 0; right: 1px; bottom: 0; width: min(35%, calc(8px * var(--iz, 1))); cursor: col-resize;
+}
+.wg-resize[data-table-resize="row"] {
+  bottom: 1px; left: 3px; right: 35%; height: min(45%, calc(8px * var(--iz, 1))); cursor: row-resize;
+}
+.wg-resize::after { content: ''; position: absolute; background: var(--accent); opacity: .45; }
+.wg-resize[data-table-resize="col"]::after { top: 22%; bottom: 22%; right: 0; width: calc(1px * var(--iz, 1)); }
+.wg-resize[data-table-resize="row"]::after { left: 0; right: 0; bottom: 0; height: calc(1px * var(--iz, 1)); }
+.wg-resize:hover::after { opacity: 1; }
 .wg-table th, .wg-table td { padding: 8px 12px; border-bottom: 1px solid var(--border); border-right: 1px solid var(--border); vertical-align: top; word-break: break-word; min-width: 64px; }
 .wg-table th:last-child, .wg-table td:last-child { border-right: 0; }
 .wg-table tbody tr:last-child td { border-bottom: 0; }
 .wg-table thead th { background: var(--surface-2); font-weight: 600; color: var(--text); }
 .wg-table tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--surface-2) 45%, transparent); }
-.wg-table [data-cell][contenteditable="true"], .wg-table [data-cell][contenteditable="plaintext-only"] { outline: 2px solid var(--accent); outline-offset: -2px; background: color-mix(in srgb, var(--accent) 8%, var(--surface)); cursor: text; }
+.wg-table .wg-cell-text[contenteditable="true"], .wg-table .wg-cell-text[contenteditable="plaintext-only"] { outline: 2px solid var(--accent); outline-offset: -2px; background: color-mix(in srgb, var(--accent) 8%, var(--surface)); cursor: text; }
 /* 待办清单 */
 .wg-todo { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
 .wg-todo-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

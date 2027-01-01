@@ -3241,8 +3241,7 @@ function applyCam() {
     world._lastIz = nextIz;
     world.style.setProperty('--iz', nextIz); // 选框、手柄不随缩放变粗变细
   }
-  if (!state.bsel) { /* 无选中对象时跳过格式条 getBoundingClientRect */ }
-  else positionFmt();
+  positionFmt();
   if (openCommentId) positionCommentPop();
   scheduleCanvasPdfSharpen();
   if (c.z !== applyCam.linkZ) {
@@ -3863,8 +3862,9 @@ vp.addEventListener('dblclick', async (e) => {
     const s = shapeById(sh.dataset.sid);
     if (!s) return;
     if (s.t === 'table') {
+      if (hit.closest('[data-table-resize]')) return;
       const cell = hit.closest('[data-cell]') || e.target.closest('[data-cell]');
-      if (cell) return startWidgetInlineEdit(s.id, `[data-cell="${CSS.escape(cell.dataset.cell)}"]`, (val) => {
+      if (cell) return startWidgetInlineEdit(s.id, `[data-cell="${CSS.escape(cell.dataset.cell)}"] .wg-cell-text`, (val) => {
         const [rk, ck] = cell.dataset.cell.split(':');
         const ci = Number(ck);
         if (rk === 'h') s.data.headers[ci] = val;
@@ -3988,15 +3988,25 @@ function widgetInnerHTML(s) {
     const d = s.data || { headers: ['列 1', '列 2'], rows: [['', '']], aligns: ['left', 'left'] };
     const headers = d.headers || [];
     const aligns = d.aligns || [];
+    const resize = (axis, index) => `<span class="wg-resize" data-table-resize="${axis}" data-index="${index}" aria-hidden="true" title="${axis === 'col' ? '拖动调整列宽' : '拖动调整行高'}"></span>`;
+    const dimension = (value) => Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
+    const cols = headers.map((_, ci) => {
+      const width = dimension(d.colWidths?.[ci]);
+      return `<col${width ? ` style="width:${width}px"` : ''}>`;
+    }).join('');
     const ths = headers.map((h, ci) => {
       const al = aligns[ci] === 'center' || aligns[ci] === 'right' ? aligns[ci] : 'left';
-      return `<th data-cell="h:${ci}" style="text-align:${al}">${esc(h)}</th>`;
+      return `<th data-cell="h:${ci}" style="text-align:${al}"><span class="wg-cell-text">${esc(h)}</span>${resize('col', ci)}${ci === 0 ? resize('row', 0) : ''}</th>`;
     }).join('');
-    const trs = (d.rows || []).map((row, ri) => `<tr>${headers.map((_, ci) => {
+    const rowHeight = (n) => {
+      const height = dimension(d.rowHeights?.[n]);
+      return height ? ` style="height:${height}px"` : '';
+    };
+    const trs = (d.rows || []).map((row, ri) => `<tr${rowHeight(ri + 1)}>${headers.map((_, ci) => {
       const al = aligns[ci] === 'center' || aligns[ci] === 'right' ? aligns[ci] : 'left';
-      return `<td data-cell="${ri}:${ci}" style="text-align:${al}">${esc(row?.[ci] ?? '')}</td>`;
+      return `<td data-cell="${ri}:${ci}" style="text-align:${al}"><span class="wg-cell-text">${esc(row?.[ci] ?? '')}</span>${ci === 0 ? resize('row', ri + 1) : ''}</td>`;
     }).join('')}</tr>`).join('');
-    return `<div class="wg-card wg-table"><table><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></div>`;
+    return `<div class="wg-card wg-table"><table${d.colWidths?.length ? ' class="sized-cols"' : ''}><colgroup>${cols}</colgroup><thead><tr${rowHeight(0)}>${ths}</tr></thead><tbody>${trs}</tbody></table></div>`;
   }
   if (s.t === 'todo') {
     const d = s.data || { title: '', items: [] };
@@ -4723,7 +4733,8 @@ async function editWidgetModal(id) {
     const parsed = rp.parseMarkdownBlocks(res.md).find((b) => b.type === 'table');
     if (!parsed) return toast('未识别到有效的 Markdown 表格格式', { error: true });
     record();
-    s.data = parsed.data;
+    const { colWidths, rowHeights } = s.data || {};
+    s.data = { ...parsed.data, colWidths: colWidths?.slice(0, parsed.data.headers.length), rowHeights: rowHeights?.slice(0, parsed.data.rows.length + 1) };
   } else if (s.t === 'todo') {
     const curMd = rp.todoToMarkdown(s.data);
     const res = await dialog(
@@ -5074,6 +5085,7 @@ function boardDown(e) {
   const p = toWorld(e.clientX, e.clientY);
   const handle = e.target.closest('[data-handle]'), dot = e.target.closest('[data-dot]'), lend = e.target.closest('[data-lend]');
   const shapeEl = e.target.closest('.shape'), linkEl = e.target.closest('[data-lid]'), cardEl = e.target.closest('.card');
+  const tableHandle = e.target.closest('[data-table-resize]');
   const pinEl = e.target.closest('.comment-pin[data-cid]');
   const capture = () => { try { vp.setPointerCapture(e.pointerId); } catch {} };
   const base = { pid: e.pointerId, sx: e.clientX, sy: e.clientY, moved: false, snap: snapBoard() };
@@ -5083,7 +5095,7 @@ function boardDown(e) {
       toast('当前共享画板为只读模式');
       return true;
     }
-    if (handle || dot || lend || e.target.closest('[data-ghandle]')) {
+    if (handle || tableHandle || dot || lend || e.target.closest('[data-ghandle]')) {
       toast('当前共享画板为只读模式');
       return true;
     }
@@ -5112,6 +5124,17 @@ function boardDown(e) {
     placeSticker(state.activeSticker, p.x, p.y);
     e.preventDefault();
     return true;
+  }
+  if (tableHandle && e.button === 0 && state.tool === 'select') {
+    const s = shapeById(shapeEl.dataset.sid);
+    if (s.lk) return true;
+    const table = $('.wg-table table', shapeEl);
+    const column = tableHandle.dataset.tableResize === 'col';
+    const index = Number(tableHandle.dataset.index);
+    const cells = column ? [...table.tHead.rows[0].cells] : [...table.rows];
+    const sizes = cells.map((el) => column ? el.offsetWidth : el.offsetHeight);
+    bd = { ...base, mode: 'table-resize', s, el: shapeEl, table, column, index, sizes };
+    capture(); e.preventDefault(); return true;
   }
   const gh = e.target.closest('[data-ghandle]');
   if (gh && e.button === 0) {
@@ -5232,6 +5255,19 @@ function boardMove(e) {
         new Set(bd.mode === 'move' ? (bd.cardItems || []).map((c) => c.card.id) : []),
       );
     }
+  }
+  if (bd.mode === 'table-resize') {
+    const { table, el, column, sizes, index } = bd;
+    const size = Math.max(column ? 48 : 26, Math.round(sizes[index] + (column ? dx : dy)));
+    bd.size = size;
+    if (column) {
+      table.classList.add('sized-cols');
+      const cols = table.querySelectorAll('col');
+      sizes.forEach((width, i) => { cols[i].style.width = `${i === index ? size : width}px`; });
+      el.style.width = `${sizes.reduce((sum, width) => sum + width, 2) + size - sizes[index]}px`;
+    } else table.rows[index].style.height = `${size}px`;
+    el.style.height = `${Math.max(64, table.offsetHeight + 2)}px`;
+    return true;
   }
   const tol = 6 / z, snapOn = !(e.ctrlKey || e.metaKey); // 按住 Ctrl / ⌘ 暂时关闭吸附
   if (bd.mode === 'move') {
@@ -5405,6 +5441,24 @@ async function boardUp(e) {
   if (e.type === 'pointercancel') { renderCanvas(); return true; }
   if (d.moved) { suppressClick = true; setTimeout(() => { suppressClick = false; }, 0); }
   const b = boardOf();
+  if (d.mode === 'table-resize') {
+    if (!d.moved || d.size === d.sizes[d.index] || !guardWritable()) {
+      if (d.moved) renderCanvas();
+      return true;
+    }
+    record(d.snap);
+    const data = d.s.data ||= {};
+    if (d.column) {
+      d.sizes[d.index] = d.size;
+      data.colWidths = d.sizes;
+      d.s.w = parseInt(d.el.style.width, 10);
+    } else {
+      data.rowHeights = Array.from({ length: d.table.rows.length }, (_, i) => i === d.index ? d.size : data.rowHeights?.[i] || 0);
+    }
+    d.s.h = parseInt(d.el.style.height, 10);
+    await saveBoard();
+    return true;
+  }
   if (d.mode === 'gresize') {
     $('#groupBox')?.classList.remove('scaling');
     if (!d.moved) return true;
@@ -5934,7 +5988,10 @@ async function applyFmt(act, v) {
       s.data.aligns ||= [];
       s.data.aligns.push('left');
       (s.data.rows || []).forEach((r) => r.push(''));
-      s.w = Math.min(880, s.w + 110);
+      if (s.data.colWidths?.length) {
+        s.data.colWidths[s.data.headers.length - 1] = 110;
+        s.w += 110;
+      } else s.w = Math.min(880, s.w + 110);
     } else if (act === 'wg-add-todo' && s.t === 'todo') {
       s.data ||= { title: '', items: [] };
       s.data.items.push({ text: '新待办', done: false });
